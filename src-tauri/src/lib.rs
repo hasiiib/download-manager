@@ -22,6 +22,8 @@ struct Download {
     upload_speed: u64,
     path: String,
     #[serde(default)]
+    output_dir: String,
+    #[serde(default)]
     files: Vec<String>,
     error: Option<String>,
 }
@@ -853,7 +855,8 @@ async fn enqueue(engine: &Engine, source: String, directory_override: Option<Str
         else { return Err("aria2 returned an unexpected download ID".into()); };
     let name = input.rsplit('/').next().unwrap_or(input).chars().take(120).collect::<String>();
     let item = Download { gid, source: input.to_string(), is_torrent: input.starts_with("magnet:") || input.to_ascii_lowercase().contains(".torrent"), name, status: "waiting".into(), completed_length: 0,
-        total_length: 0, download_speed: 0, upload_speed: 0, path: String::new(), files: Vec::new(), error: None };
+        total_length: 0, download_speed: 0, upload_speed: 0, path: String::new(),
+        output_dir: destination.to_string_lossy().into_owned(), files: Vec::new(), error: None };
     if let Err(error) = engine.remember(item.clone()) {
         // The RPC transfer is already running. Returning an error here could
         // tempt users to retry and accidentally enqueue a duplicate download.
@@ -1061,6 +1064,10 @@ async fn list_downloads(engine: State<'_, Engine>) -> Result<Vec<Download>, Stri
     Ok(updated)
 }
 
+fn retry_output_dir(item: &Download) -> Option<String> {
+    (!item.output_dir.trim().is_empty()).then(|| item.output_dir.clone())
+}
+
 #[tauri::command]
 async fn retry_download(engine: State<'_, Engine>, gid: String) -> Result<Download, String> {
     let original = engine.downloads.lock().map_err(|e| e.to_string())?
@@ -1089,7 +1096,7 @@ async fn retry_download(engine: State<'_, Engine>, gid: String) -> Result<Downlo
             return Err(format!("Cannot check whether this transfer recovered: {error}"));
         }
     }
-    let replacement = enqueue(&engine, original.source.clone(), None).await?;
+    let replacement = enqueue(&engine, original.source.clone(), retry_output_dir(&original)).await?;
     let mut entries = engine.downloads.lock().map_err(|e| e.to_string())?;
     entries.remove(&gid);
     if let Err(error) = save_json(&engine.data_dir.join("downloads.json"), &*entries) {
@@ -2387,7 +2394,7 @@ mod tests {
             gid: gid.into(), source: "https://example.org/file".into(),
             is_torrent: false, name: gid.into(), status: status.into(),
             completed_length: 0, total_length: 10, download_speed: 0,
-            upload_speed: 0, path: String::new(), files: Vec::new(), error: None,
+            upload_speed: 0, path: String::new(), output_dir: String::new(), files: Vec::new(), error: None,
         };
         let mut items = vec![
             make("done", "complete"),
@@ -2482,7 +2489,7 @@ mod tests {
             gid: "torrent".into(), source: "magnet:?xt=urn:btih:test".into(),
             is_torrent: true, name: "Example torrent".into(), status: "complete".into(),
             completed_length: 12, total_length: 12, download_speed: 0, upload_speed: 0,
-            path: first.to_string_lossy().into_owned(),
+            path: first.to_string_lossy().into_owned(), output_dir: String::new(),
             files: vec![first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned(),
                 nested.to_string_lossy().into_owned()],
             error: None,
@@ -2543,7 +2550,7 @@ mod tests {
             gid: "one".into(), source: "https://example.org/fixture.txt".into(),
             is_torrent: false, name: "fixture.txt".into(), status: "active".into(),
             completed_length: 7, total_length: 7, download_speed: 0,
-            upload_speed: 0, path: file.to_string_lossy().into_owned(), files: vec![file.to_string_lossy().into_owned()], error: None,
+            upload_speed: 0, path: file.to_string_lossy().into_owned(), output_dir: String::new(), files: vec![file.to_string_lossy().into_owned()], error: None,
         };
         assert!(completed_download_folder(&item).is_err());
         item.status = "complete".into();
@@ -2842,7 +2849,7 @@ mod tests {
             gid: "one".into(), source: "https://example.org/file".into(),
             is_torrent: false, name: "file".into(), status: "active".into(),
             completed_length: 100, total_length: 200, download_speed: 10,
-            upload_speed: 0, path: "/tmp/file".into(), files: vec!["/tmp/file".into()], error: None,
+            upload_speed: 0, path: "/tmp/file".into(), output_dir: String::new(), files: vec!["/tmp/file".into()], error: None,
         };
         let mut changed = item.clone();
         changed.download_speed = 99;
@@ -2891,16 +2898,40 @@ mod tests {
         assert!(validate_source("file:///tmp/test.torrent").is_ok());
     }
     #[test]
+    fn retry_keeps_the_original_per_download_directory() {
+        let mut item = Download {
+            gid: "retry".into(), source: "https://example.org/file.zip".into(),
+            is_torrent: false, name: "file.zip".into(), status: "error".into(),
+            completed_length: 10, total_length: 20, download_speed: 0,
+            upload_speed: 0, path: String::new(), output_dir: "/tmp/custom-downloads".into(),
+            files: Vec::new(), error: None,
+        };
+        assert_eq!(retry_output_dir(&item).as_deref(), Some("/tmp/custom-downloads"));
+
+        // Old history has no recorded output directory and keeps the existing
+        // category/default-directory fallback instead of guessing from a file path.
+        item.output_dir.clear();
+        assert_eq!(retry_output_dir(&item), None);
+    }
+
+    #[test]
     fn json_round_trip_keeps_download_identifiers() {
         let item = Download { gid: "abc123".into(), source: "https://example.org/a.zip".into(), is_torrent: false,
             name: "a.zip".into(), status: "complete".into(), completed_length: 30,
             total_length: 30, download_speed: 0, upload_speed: 0,
-            path: "/tmp/a.zip".into(), files: vec!["/tmp/a.zip".into()], error: None };
+            path: "/tmp/a.zip".into(), output_dir: "/tmp/downloads".into(), files: vec!["/tmp/a.zip".into()], error: None };
         let encoded = serde_json::to_string(&item).unwrap();
         let decoded: Download = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.gid, "abc123");
         assert_eq!(decoded.completed_length, 30);
         assert_eq!(decoded.files, vec!["/tmp/a.zip"]);
+        assert_eq!(decoded.output_dir, "/tmp/downloads");
+
+        // Histories written before outputDir was introduced remain readable.
+        let mut legacy: Value = serde_json::from_str(&encoded).unwrap();
+        legacy.as_object_mut().unwrap().remove("outputDir");
+        let legacy: Download = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.output_dir.is_empty());
     }
 }
 
