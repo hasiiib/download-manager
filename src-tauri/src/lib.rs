@@ -2448,7 +2448,7 @@ mod tests {
             gid: gid.into(), source: "https://example.org/file".into(),
             is_torrent: false, name: gid.into(), status: status.into(),
             completed_length: 0, total_length: 10, download_speed: 0,
-            upload_speed: 0, path: String::new(), files: Vec::new(), error: None,
+            upload_speed: 0, path: String::new(), output_dir: String::new(), files: Vec::new(), error: None,
         };
         let mut entries = BTreeMap::from([
             ("done".into(), make("done", "complete")),
@@ -2515,7 +2515,7 @@ mod tests {
             gid: "done".into(), source: "https://example.org/test.txt".into(),
             is_torrent: false, name: "test.txt".into(), status: "complete".into(),
             completed_length: 4, total_length: 4, download_speed: 0,
-            upload_speed: 0, path: String::new(), files: Vec::new(), error: None,
+            upload_speed: 0, path: String::new(), output_dir: String::new(), files: Vec::new(), error: None,
         };
         let mut entries = BTreeMap::from([("done".to_string(), item.clone())]);
         save_json(&path, &entries).unwrap();
@@ -2779,7 +2779,7 @@ mod tests {
             gid: gid.into(), source: "https://example.org/file".into(),
             is_torrent: false, name: gid.into(), status: status.into(),
             completed_length: 0, total_length: 10, download_speed: 120,
-            upload_speed: 0, path: String::new(), files: Vec::new(), error: None,
+            upload_speed: 0, path: String::new(), output_dir: String::new(), files: Vec::new(), error: None,
         };
         let mut entries = BTreeMap::from([
             ("active".into(), make("active", "active")),
