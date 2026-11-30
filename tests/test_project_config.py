@@ -23,6 +23,22 @@ class TestProjectConfiguration(unittest.TestCase):
         self.assertEqual(self.frontend["version"], cargo_version.group(1))
         self.assertEqual(self.tauri["version"], cargo_version.group(1))
 
+    def test_tauri_js_packages_match_rust_runtime_minor(self):
+        cargo_runtime = re.search(
+            r'(?m)^tauri\s*=\s*\{\s*version\s*=\s*"([^"]+)"',
+            self.cargo,
+        )
+        self.assertIsNotNone(cargo_runtime)
+        runtime_minor = re.match(r"^[~^]?(\d+\.\d+)\.", cargo_runtime.group(1))
+        self.assertIsNotNone(runtime_minor)
+
+        for package in ("@tauri-apps/api", "@tauri-apps/cli"):
+            section = "dependencies" if package.endswith("/api") else "devDependencies"
+            version = self.frontend[section][package]
+            package_minor = re.match(r"^[~^]?(\d+\.\d+)\.", version)
+            self.assertIsNotNone(package_minor, f"{package} must use a bounded Tauri minor version")
+            self.assertEqual(runtime_minor.group(1), package_minor.group(1), package)
+
     def test_bundle_uses_valid_icon_key_and_existing_generator(self):
         bundle = self.tauri["bundle"]
         self.assertNotIn("icons", bundle, "Tauri uses bundle.icon, not bundle.icons")
