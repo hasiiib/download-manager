@@ -1780,6 +1780,10 @@ fn control_media_download(engine: State<'_, Engine>, id: String, action: String)
     }
 }
 
+fn retry_media_output_dir(output_dir: &str) -> Option<String> {
+    (!output_dir.trim().is_empty()).then(|| output_dir.to_string())
+}
+
 #[tauri::command]
 fn retry_media_download(engine: State<'_, Engine>, id: String) -> Result<MediaJob, String> {
     let original = {
@@ -1791,8 +1795,10 @@ fn retry_media_download(engine: State<'_, Engine>, id: String) -> Result<MediaJo
         job.clone()
     };
     // Existing partial files remain on disk, letting yt-dlp resume where the
-    // server and media format support it. The old history record is preserved.
-    start_media_download(engine, original.title, original.format, original.playlist, original.playlist_items, None)
+    // server and media format support it. Keep the original folder so partial
+    // files are still available to yt-dlp after a retry.
+    let output_dir = retry_media_output_dir(&original.output_dir);
+    start_media_download(engine, original.title, original.format, original.playlist, original.playlist_items, output_dir)
 }
 
 #[tauri::command]
@@ -2388,6 +2394,13 @@ mod tests {
         assert!(load_validated_settings(&path).is_err());
         fs::remove_dir_all(&folder).unwrap();
     }
+    #[test]
+    fn media_retry_keeps_original_output_directory_and_supports_legacy_history() {
+        let chosen = "/home/user/Downloads/Custom Media";
+        assert_eq!(retry_media_output_dir(chosen), Some(chosen.to_string()));
+        assert_eq!(retry_media_output_dir("   "), None);
+    }
+
     #[test]
     fn waiting_queue_uses_actual_aria2_positions() {
         let make = |gid: &str, status: &str| Download {
