@@ -434,6 +434,7 @@ fn requires_immediate_history_save(old: &Download, new: &Download) -> bool {
         || old.name != new.name
         || old.is_torrent != new.is_torrent
         || old.path != new.path
+        || old.output_dir != new.output_dir
         || old.files != new.files
         || old.error != new.error
 }
@@ -2871,6 +2872,12 @@ mod tests {
 
         // Torrent payload paths are required for safe file deletion after restart.
         changed.files = vec!["/tmp/another-file".into()];
+        assert!(requires_immediate_history_save(&item, &changed));
+
+        // The selected output folder must be checkpointed as soon as it changes,
+        // so a restart cannot restore stale retry destination metadata.
+        changed = item.clone();
+        changed.output_dir = "/tmp/custom-downloads".into();
         assert!(requires_immediate_history_save(&item, &changed));
 
         changed = item.clone();
