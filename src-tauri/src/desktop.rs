@@ -1,0 +1,124 @@
+//! Desktop integration: the floating drop box and, on macOS, moving the app
+//! into the Applications folder.
+
+use crate::{integration::{ExternalLink, ExternalRequest}, state::AppState};
+use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
+
+pub const DROP_LABEL: &str = "drop";
+
+/// Show or close the small always-on-top box that accepts dropped links.
+pub fn set_drop_target(app: &AppHandle, visible: bool) {
+    if let Some(window) = app.get_webview_window(DROP_LABEL) {
+        if !visible { let _ = window.close(); }
+        return;
+    }
+    if !visible { return; }
+    let built = WebviewWindowBuilder::new(app, DROP_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Namao drop box")
+        .inner_size(184.0, 58.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible_on_all_workspaces(true)
+        .focused(false)
+        .disable_drag_drop_handler()
+        .build();
+    match built {
+        Ok(window) => {
+            if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
+                let area = monitor.size();
+                let origin = monitor.position();
+                let margin = (24.0 * monitor.scale_factor()) as i32;
+                let _ = window.set_position(PhysicalPosition::new(
+                    origin.x + area.width as i32 - size.width as i32 - margin,
+                    origin.y + area.height as i32 - size.height as i32 - margin * 4,
+                ));
+            }
+        }
+        Err(error) => eprintln!("Drop box unavailable: {error}"),
+    }
+}
+
+/// Links dropped on the drop box go through the same path as the browser extension.
+#[tauri::command]
+pub fn submit_links(state: State<'_, AppState>, links: Vec<String>) -> Result<usize, String> {
+    let links: Vec<String> = links.into_iter().map(|link| link.trim().to_string()).filter(|link| !link.is_empty()).take(1000).collect();
+    let mut request = match links.as_slice() {
+        [] => return Err("No link found".into()),
+        [single] => ExternalRequest { kind: "download".into(), url: single.clone(), ..Default::default() },
+        many => ExternalRequest {
+            kind: "links".into(), url: many[0].clone(), page_title: "Dropped links".into(),
+            links: many.iter().map(|url| ExternalLink { url: url.clone(), text: String::new() }).collect(),
+            ..Default::default()
+        },
+    };
+    request.validate()?;
+    state.push_external(request);
+    Ok(links.len())
+}
+
+#[tauri::command]
+pub fn show_main(app: AppHandle) { crate::state::show_main_window(&app); }
+
+#[tauri::command]
+pub async fn set_drop_box(state: State<'_, AppState>, visible: bool) -> Result<(), String> {
+    let mut settings = state.settings_snapshot()?;
+    settings.drop_target = visible;
+    crate::state::apply_settings(&state, settings).await
+}
+
+/// Offer to move the app into /Applications when it runs from somewhere else
+/// (Downloads, the Desktop or the disk image), so it isn't deleted by mistake.
+#[cfg(target_os = "macos")]
+pub fn offer_move_to_applications(app: &AppHandle, data_dir: &std::path::Path) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    if cfg!(debug_assertions) { return; }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(bundle) = exe.ancestors().find(|path| path.extension().is_some_and(|ext| ext == "app")).map(|path| path.to_path_buf()) else { return };
+    let home_apps = crate::util::home().join("Applications");
+    if bundle.starts_with("/Applications") || bundle.starts_with(&home_apps) { return; }
+    let declined = data_dir.join("move-declined");
+    if declined.exists() { return; }
+    let app = app.clone();
+    app.dialog()
+        .message("Namao works best from the Applications folder. There it can't be deleted by accident, and updates install correctly.")
+        .title("Move Namao to Applications?")
+        .buttons(MessageDialogButtons::OkCancelCustom("Move to Applications".into(), "Not now".into()))
+        .show(move |accepted| {
+            if !accepted { let _ = std::fs::write(&declined, b""); return; }
+            match move_bundle(&bundle) {
+                Ok(()) => app.exit(0),
+                Err(error) => {
+                    app.dialog().message(format!("Namao couldn't be moved: {error}\n\nDrag it to the Applications folder in Finder instead."))
+                        .title("Move to Applications").show(|_| {});
+                }
+            }
+        });
+}
+
+#[cfg(target_os = "macos")]
+fn move_bundle(bundle: &std::path::Path) -> Result<(), String> {
+    use std::process::Command;
+    let target = std::path::Path::new("/Applications/Namao.app");
+    let quote = |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    let copy = format!("rm -rf {target} && /usr/bin/ditto {source} {target} && /usr/bin/xattr -dr com.apple.quarantine {target}",
+        target = quote(target), source = quote(bundle));
+    let direct = Command::new("/bin/sh").args(["-c", &copy]).status().map_err(|error| error.to_string())?;
+    if !direct.success() {
+        // /Applications needs an administrator on this Mac.
+        let script = format!("do shell script \"{}\" with administrator privileges", copy.replace('\\', "\\\\").replace('"', "\\\""));
+        let elevated = Command::new("/usr/bin/osascript").args(["-e", &script]).status().map_err(|error| error.to_string())?;
+        if !elevated.success() { return Err("permission was not granted".into()); }
+    }
+    // Put the old copy in the Trash unless it lives on the read-only disk image.
+    let path = bundle.to_string_lossy();
+    if !path.starts_with("/Volumes/") && !path.contains("/AppTranslocation/") {
+        let trash = format!("tell application \"Finder\" to delete POSIX file \"{}\"", path.replace('"', "\\\""));
+        let _ = Command::new("/usr/bin/osascript").args(["-e", &trash]).status();
+    }
+    // Relaunch once this copy has fully quit (single-instance would refuse otherwise).
+    let relaunch = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; open {}", std::process::id(), quote(target));
+    Command::new("/bin/sh").args(["-c", &relaunch]).spawn().map_err(|error| error.to_string())?;
+    Ok(())
+}

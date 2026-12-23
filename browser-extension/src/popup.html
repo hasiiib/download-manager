@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Namao</title>
+  <style>
+    :root { color-scheme: light dark; --bg:#0f1324; --card:#171d33; --text:#eef1ff; --muted:#9aa5c4; --line:#283152; --accent:#7a66ff; }
+    @media (prefers-color-scheme: light) { :root { --bg:#f6f7fb; --card:#ffffff; --text:#151a2e; --muted:#5e6785; --line:#e1e5f0; } }
+    * { box-sizing: border-box; }
+    body { margin:0; width:300px; font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; gap:10px; padding:14px 16px 10px; }
+    header img { width:28px; height:28px; }
+    header strong { font-size:15px; }
+    .state { margin-left:auto; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
+    .dot { width:8px; height:8px; border-radius:50%; background:#e0566f; }
+    .dot.on { background:#2fc98c; }
+    main { padding:4px 12px 14px; display:flex; flex-direction:column; gap:8px; }
+    label { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); cursor:pointer; }
+    label small { display:block; color:var(--muted); font-size:11px; }
+    input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); }
+    button { all:unset; text-align:center; padding:10px 12px; border-radius:10px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    button.secondary { background:var(--card); color:var(--text); border:1px solid var(--line); }
+    button:disabled { opacity:.5; cursor:default; }
+    #note { min-height:16px; font-size:11px; color:var(--muted); text-align:center; }
+  </style>
+</head>
+<body>
+  <header><img src="icons/icon-48.png" alt=""><strong>Namao</strong><span class="state"><span class="dot" id="dot"></span><span id="state">Checking…</span></span></header>
+  <main>
+    <label><span>Capture downloads<small>Send browser downloads to Namao</small></span><input type="checkbox" id="capture"></label>
+    <label><span>Video download button<small>Show a button on videos</small></span><input type="checkbox" id="videoButton"></label>
+    <button id="video" type="button">Download video on this page</button>
+    <button id="links" type="button" class="secondary">Download all links on this page…</button>
+    <div id="note"></div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

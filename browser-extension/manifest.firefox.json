@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Namao Download Manager",
+  "short_name": "Namao",
+  "version": "1.0.0",
+  "description": "Send downloads, links and videos to the Namao download manager.",
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "permissions": ["downloads", "contextMenus", "storage", "cookies", "tabs"],
+  "host_permissions": ["<all_urls>", "http://127.0.0.1/*"],
+  "background": { "scripts": ["background.js"] },
+  "action": { "default_popup": "popup.html", "default_title": "Namao", "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" } },
+  "content_scripts": [{ "matches": ["http://*/*", "https://*/*"], "js": ["content.js"], "run_at": "document_idle" }],
+  "browser_specific_settings": { "gecko": { "id": "extension@namao.app", "strict_min_version": "115.0" } }
+}
