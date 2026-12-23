@@ -1,13 +1,22 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window core permissions",
-  "windows": [
-    "main"
-  ],
+  "description": "Permissions for the main window",
+  "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-set-title",
     "dialog:allow-open",
-    "clipboard-manager:allow-read-text"
+    "dialog:allow-save",
+    "dialog:allow-ask",
+    "dialog:allow-message",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text",
+    "notification:default",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled"
   ]
 }

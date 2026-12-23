@@ -1,6 +1,12 @@
 node_modules/
 dist/
 src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+.engine-cache/
+release/
 .env
 *.log
 .DS_Store
+browser-extension/chromium/
+browser-extension/firefox/

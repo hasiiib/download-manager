@@ -1,6 +1,34 @@
-import React from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import React, { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
+import App, { applyTheme } from "./App";
+import { DropBox } from "./DropBox";
 import "./style.css";
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+const saved = localStorage.getItem("namao-theme");
+applyTheme(saved === "light" || saved === "dark" ? saved : "system");
+
+/** Shows what went wrong instead of an empty window, with a way back. */
+class Recover extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="boot">
+        <h1>Something went wrong in Namao's window</h1>
+        <p className="muted">{this.state.error.message}</p>
+        <p className="muted">Your downloads keep running.</p>
+        <div className="button-row" style={{ justifyContent: "center" }}>
+          <button className="primary" onClick={() => location.reload()}>Reload the window</button>
+        </div>
+      </div>
+    );
+  }
+}
+
+const isDropBox = getCurrentWindow().label === "drop";
+
+createRoot(document.getElementById("root")!).render(
+  <React.StrictMode><Recover>{isDropBox ? <DropBox /> : <App />}</Recover></React.StrictMode>,
+);
