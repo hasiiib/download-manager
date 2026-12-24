@@ -1,4 +1,8 @@
-- Fixed: updates could fail to install because the new installer was mixed with an older file of the same name. Installers are now always downloaded fresh and checked against GitHub's checksum before installing
-- Fixed: a new download with the same name as an older file in the folder no longer continues from the old file, which could leave a broken file
-- When a link or file name was downloaded before, the download window asks whether to keep both or replace the earlier one
-- If an update can't be installed, the update window says why and offers to try again
+- Updates: once a new version is downloaded, Namao gets it ready and offers Restart now. If you choose Later, it installs the next time you quit Namao
+- Updates install more reliably: the new version is put in place in one step, so a failed update never leaves a broken app, and every update is logged
+- Downloads caught from the browser open in a small window of their own, in front of the browser, instead of the main window
+- The download box is smaller: the file, its size and its folder up front, everything else under More options
+- New setting, Always ask before downloading: turn it off and browser downloads start right away in your download folder, with no window. Videos download in the best quality
+- The sidebar can shrink to icons only: click the button next to the name, or press Cmd+B (Ctrl+B on Windows and Linux)
+- Queues, Categories and Tools in the sidebar fold away with a click on their heading, and Namao remembers which ones you folded
+- The menu bar and tray icon shows the internet connection: green while you are online, red while you are not

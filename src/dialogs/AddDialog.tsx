@@ -22,6 +22,16 @@ const CHECKSUMS = [
   { value: "sha-256", label: "SHA-256" }, { value: "sha-1", label: "SHA-1" }, { value: "md5", label: "MD5" }, { value: "sha-512", label: "SHA-512" },
 ];
 
+function hostOf(url: string): string {
+  try { return new URL(url).hostname; } catch { return ""; }
+}
+
+/** "/Users/ana/Downloads/Programs" → "~/Downloads/Programs" (home is read from the download folder). */
+function shortPath(path: string, downloadDir: string): string {
+  const home = /^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/.exec(downloadDir)?.[1];
+  return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
+}
+
 function probeable(url: string): boolean {
   return /^(https?|ftp):\/\/\S+$/i.test(url.trim());
 }
@@ -178,50 +188,74 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
     }
   };
 
+  const folderShown = shortPath(directory.trim() || probe?.directory || (settings.organizeByCategory ? "" : settings.downloadDir), settings.downloadDir);
+  const folderLine = !multiple && (
+    <span className="save-to">
+      <FolderOpen size={13} />
+      <span className="truncate" title={directory.trim() || probe?.directory || settings.downloadDir}>{folderShown || "Sorted into a folder by category"}</span>
+      <button type="button" className="mini-text" onClick={chooseFolder}>Change</button>
+    </span>
+  );
+
   const preview = isMagnet || isLocal ? (
     <div className="probe-card">
       <span className="file-icon cat-torrent"><Magnet size={22} /></span>
-      <div><strong>{isMagnet ? "Magnet link" : trimmed.split(/[\\/]/).pop()}</strong><span>Files are listed once the torrent's details arrive.</span></div>
+      <div><strong>{isMagnet ? "Magnet link" : trimmed.split(/[\\/]/).pop()}</strong><span>Files are listed once the torrent's details arrive.</span>{folderLine}</div>
     </div>
   ) : probe && !probe.error && !isVideo && !page ? (
     <div className="probe-card">
       <FileIcon category={effectiveCategory} size={22} />
       <div>
-        <strong className="truncate" title={probe.fileName}>{probe.fileName || "Unnamed file"}</strong>
+        <strong className="truncate" title={fileName || probe.fileName}>{fileName || probe.fileName || "Unnamed file"}</strong>
         <span>
           {size ? bytes(size) : "Size unknown"}
+          {hostOf(probe.finalUrl || trimmed) && <span className="from-host">{hostOf(probe.finalUrl || trimmed)}</span>}
           {probe.resumable === true && <em className="good"><CheckCircle2 size={12} />Can resume</em>}
           {probe.resumable === false && <em className="warn"><AlertTriangle size={12} />Can't resume if interrupted</em>}
         </span>
+        {folderLine}
       </div>
     </div>
+  ) : probing && !site ? (
+    <div className="probe-card loading"><Loader2 className="spin" size={18} /><div><strong>Checking the link…</strong><span>{hostOf(trimmed)}</span></div></div>
   ) : null;
 
+  // From the browser the address is known, so it moves into More options.
+  const showAddress = !initial?.fromBrowser || !trimmed;
+  const addressField = (
+    <Field label="Address" hint={multiple ? `${links.length} links found. They'll open in Batch download.` : trimmed ? undefined : "A file, a video from YouTube and 1,000 other sites, a magnet link or a torrent"}>
+      <div className="input-with-state">
+        <input data-autofocus={showAddress ? true : undefined} value={url} onChange={(event) => setUrl(event.target.value)} spellCheck={false}
+          placeholder="Paste a link" autoComplete="off" />
+        {(probing || video.phase === "checking") && <Loader2 className="spin" size={16} aria-label="Checking the link" />}
+      </div>
+    </Field>
+  );
+
   return (
-    <Modal title={initial?.fromBrowser ? "Download from your browser" : "Add a download"} onClose={onClose} width={620}
+    <Modal title={initial?.fromBrowser ? "Download from your browser" : "Add a download"} onClose={onClose} width={520} className="add-dialog"
       footer={<>
         {!multiple && !trimmed && <button className="ghost" onClick={chooseTorrent}>Open torrent file…</button>}
+        {!multiple && trimmed && (
+          <button type="button" className={`ghost disclosure${advanced ? " open" : ""}`} onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
+            <ChevronDown size={15} />More options
+          </button>
+        )}
         <span className="spacer" />
         {!multiple && !isVideo && (
           <div className="split-button">
-            <button onClick={() => submit(true)} disabled={busy || !trimmed} data-tip="Adds it to a queue without starting it">Download later</button>
+            <button onClick={() => submit(true)} disabled={busy || !trimmed} data-tip="Adds it to a queue without starting it">Later</button>
             <select value={queueId} onChange={(event) => setQueueId(event.target.value)} aria-label="Queue for Download later" disabled={busy}>
               {queues.map((queue) => <option key={queue.id} value={queue.id}>{queue.name}</option>)}
             </select>
           </div>
         )}
-        <button className="primary" onClick={() => submit(false)} disabled={busy || !trimmed || (isVideo && !video.canStart)}>
-          {multiple ? `Add ${links.length} links` : busy ? "Adding…" : isVideo ? video.startLabel : page ? "Download the page" : "Start download"}
+        <button className="primary" data-autofocus={showAddress ? undefined : true} onClick={() => submit(false)} disabled={busy || !trimmed || (isVideo && !video.canStart)}>
+          {multiple ? `Add ${links.length} links` : busy ? "Adding…" : isVideo ? video.startLabel : page ? "Download the page" : "Download"}
         </button>
       </>}>
-      <form className="stack" onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
-        <Field label="Address" hint={multiple ? `${links.length} links found. They'll open in Batch download.` : trimmed ? undefined : "A file, a video from YouTube and 1,000 other sites, a magnet link or a torrent"}>
-          <div className="input-with-state">
-            <input data-autofocus value={url} onChange={(event) => setUrl(event.target.value)} spellCheck={false}
-              placeholder="Paste a link" autoComplete="off" />
-            {(probing || video.phase === "checking") && <Loader2 className="spin" size={16} aria-label="Checking the link" />}
-          </div>
-        </Field>
+      <form className="stack compact" onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
+        {showAddress && addressField}
 
         {preview}
         {(site || page) && <VideoPanel video={video} known={site} onAsFile={() => setAsFile(trimmed)} />}
@@ -250,73 +284,66 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
           </div>
         )}
 
-        {isVideo && (
-          <Field label="Folder">
-            <div className="input-with-button">
-              <input value={directory} onChange={(event) => setDirectory(event.target.value)} placeholder="Your Videos or Music folder" spellCheck={false} />
-              <button type="button" onClick={chooseFolder}><FolderOpen size={15} />Browse</button>
-            </div>
-          </Field>
-        )}
-        {!multiple && !isVideo && (
-          <div className="grid-2">
-            <Field label="Save as">
-              <input value={fileName} onChange={(event) => { setFileName(event.target.value); setNameEdited(true); }}
-                placeholder={isMagnet ? "Named by the torrent" : "Detected automatically"} spellCheck={false} />
-            </Field>
-            <Field label="Category">
-              <select value={category} onChange={(event) => setCategory(event.target.value)}>
-                <option value="">{probe?.category ? `Automatic (${probe.category})` : "Automatic"}</option>
-                {categories.map((name) => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </Field>
-            <Field label="Folder" wide>
-              <div className="input-with-button">
-                <input value={directory} onChange={(event) => setDirectory(event.target.value)} placeholder={placeholderDir} spellCheck={false} />
-                <button type="button" onClick={chooseFolder}><FolderOpen size={15} />Browse</button>
-              </div>
-            </Field>
-            <div className="check-row wide">
-              {directory.trim() && effectiveCategory && (
-                <label className="inline-toggle"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
-                  Always save {effectiveCategory} here</label>
-              )}
-              <label className="inline-toggle"><input type="checkbox" checked={openWhenDone} onChange={(event) => setOpenWhenDone(event.target.checked)} />
-                Open the file when it finishes</label>
-            </div>
-          </div>
-        )}
-
-        {!multiple && (
-          <button type="button" className={`disclosure${advanced ? " open" : ""}`} onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
-            <ChevronDown size={15} />More options
-          </button>
-        )}
-        {advanced && isVideo && <VideoOptions video={video} />}
-        {advanced && !multiple && !isVideo && (
+        {advanced && !multiple && (
           <div className="grid-2 advanced">
-            <Field label={`Connections: ${connections}`} hint="More connections are usually faster. Some servers allow only a few.">
-              <input type="range" min={1} max={16} value={connections} onChange={(event) => setConnections(Number(event.target.value))} />
-            </Field>
-            <Field label="Speed limit (KB/s)" hint="Leave empty for no limit">
-              <input type="number" min={0} value={limit} onChange={(event) => setLimit(event.target.value)} placeholder="No limit" />
-            </Field>
-            <Field label="Checksum" wide hint="Namao checks the file when it finishes and marks it failed if it doesn't match.">
-              <div className="input-with-button">
-                <select value={checksumType} onChange={(event) => setChecksumType(event.target.value)} aria-label="Checksum type">
-                  {CHECKSUMS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            {!showAddress && <div className="wide">{addressField}</div>}
+            {isVideo && (
+              <Field label="Folder" wide>
+                <div className="input-with-button">
+                  <input value={directory} onChange={(event) => setDirectory(event.target.value)} placeholder="Your Videos or Music folder" spellCheck={false} />
+                  <button type="button" onClick={chooseFolder}><FolderOpen size={15} />Browse</button>
+                </div>
+              </Field>
+            )}
+            {isVideo && <div className="wide"><VideoOptions video={video} /></div>}
+            {!isVideo && <>
+              <Field label="Save as">
+                <input value={fileName} onChange={(event) => { setFileName(event.target.value); setNameEdited(true); }}
+                  placeholder={isMagnet ? "Named by the torrent" : "Detected automatically"} spellCheck={false} />
+              </Field>
+              <Field label="Category">
+                <select value={category} onChange={(event) => setCategory(event.target.value)}>
+                  <option value="">{probe?.category ? `Automatic (${probe.category})` : "Automatic"}</option>
+                  {categories.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
-                <input value={checksum} onChange={(event) => setChecksum(event.target.value)} placeholder="Expected value (optional)" spellCheck={false} />
+              </Field>
+              <Field label="Folder" wide>
+                <div className="input-with-button">
+                  <input value={directory} onChange={(event) => setDirectory(event.target.value)} placeholder={placeholderDir} spellCheck={false} />
+                  <button type="button" onClick={chooseFolder}><FolderOpen size={15} />Browse</button>
+                </div>
+              </Field>
+              <div className="check-row wide">
+                {directory.trim() && effectiveCategory && (
+                  <label className="inline-toggle"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+                    Always save {effectiveCategory} here</label>
+                )}
+                <label className="inline-toggle"><input type="checkbox" checked={openWhenDone} onChange={(event) => setOpenWhenDone(event.target.checked)} />
+                  Open the file when it finishes</label>
               </div>
-            </Field>
-            <Field label="Username"><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" /></Field>
-            <Field label="Password"><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" /></Field>
-            <Field label="Referrer page"><input value={referer} onChange={(event) => setReferer(event.target.value)} spellCheck={false} /></Field>
-            <Field label="User agent"><input value={userAgent} onChange={(event) => setUserAgent(event.target.value)} placeholder="Browser default" spellCheck={false} /></Field>
-            <Field label="Cookies" wide><input value={cookie} onChange={(event) => setCookie(event.target.value)} placeholder="name=value; other=value" spellCheck={false} /></Field>
-            <Field label="Extra headers" hint="One per line, like Authorization: Bearer …"><textarea rows={2} value={headers} onChange={(event) => setHeaders(event.target.value)} spellCheck={false} /></Field>
-            <Field label="Mirrors" hint="Other addresses for the same file, one per line"><textarea rows={2} value={mirrors} onChange={(event) => setMirrors(event.target.value)} spellCheck={false} /></Field>
-            <Field label="Note" wide><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Optional description" /></Field>
+              <Field label={`Connections: ${connections}`} hint="More connections are usually faster. Some servers allow only a few.">
+                <input type="range" min={1} max={16} value={connections} onChange={(event) => setConnections(Number(event.target.value))} />
+              </Field>
+              <Field label="Speed limit (KB/s)" hint="Leave empty for no limit">
+                <input type="number" min={0} value={limit} onChange={(event) => setLimit(event.target.value)} placeholder="No limit" />
+              </Field>
+              <Field label="Checksum" wide hint="Namao checks the file when it finishes and marks it failed if it doesn't match.">
+                <div className="input-with-button">
+                  <select value={checksumType} onChange={(event) => setChecksumType(event.target.value)} aria-label="Checksum type">
+                    {CHECKSUMS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                  </select>
+                  <input value={checksum} onChange={(event) => setChecksum(event.target.value)} placeholder="Expected value (optional)" spellCheck={false} />
+                </div>
+              </Field>
+              <Field label="Username"><input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" /></Field>
+              <Field label="Password"><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" /></Field>
+              <Field label="Referrer page"><input value={referer} onChange={(event) => setReferer(event.target.value)} spellCheck={false} /></Field>
+              <Field label="User agent"><input value={userAgent} onChange={(event) => setUserAgent(event.target.value)} placeholder="Browser default" spellCheck={false} /></Field>
+              <Field label="Cookies" wide><input value={cookie} onChange={(event) => setCookie(event.target.value)} placeholder="name=value; other=value" spellCheck={false} /></Field>
+              <Field label="Extra headers" hint="One per line, like Authorization: Bearer …"><textarea rows={2} value={headers} onChange={(event) => setHeaders(event.target.value)} spellCheck={false} /></Field>
+              <Field label="Mirrors" hint="Other addresses for the same file, one per line"><textarea rows={2} value={mirrors} onChange={(event) => setMirrors(event.target.value)} spellCheck={false} /></Field>
+              <Field label="Note" wide><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Optional description" /></Field>
+            </>}
           </div>
         )}
         {error && <p className="form-error">{error}</p>}

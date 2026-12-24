@@ -63,6 +63,11 @@ function readIds(key: string): string[] {
   catch { return []; }
 }
 
+/** Open this download's file when it finishes (shared with the new download window). */
+export function rememberOpenWhenDone(gid: string) {
+  localStorage.setItem(OPEN_WHEN_DONE, JSON.stringify([...readIds(OPEN_WHEN_DONE).slice(-200), gid]));
+}
+
 /** Quick choices in the speed limit menu, in KB/s. */
 const LIMITS = [512, 1024, 2048, 5120, 10240];
 
@@ -125,6 +130,7 @@ export default function App() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem("namao-details") !== "closed");
+  const [narrowNav, setNarrowNav] = useState(() => localStorage.getItem("namao-nav") === "icons");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [limitMenu, setLimitMenu] = useState<{ x: number; y: number } | null>(null);
@@ -171,6 +177,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => { localStorage.setItem("namao-details", detailsOpen ? "open" : "closed"); }, [detailsOpen]);
+  useEffect(() => { localStorage.setItem("namao-nav", narrowNav ? "icons" : "full"); }, [narrowNav]);
 
   // ---------------------------------------------------------------- data + events
   const pullExternal = useCallback(() => {
@@ -207,6 +214,9 @@ export default function App() {
       on<Stats>("stats", setStats),
       on<{ ok: boolean; message?: string }>("engine-status", setEngine),
       on<Settings>("settings-changed", setSettings),
+      // From the new download window: things that need the main window.
+      on<string>("open-grabber", (url) => setDialog({ kind: "grabber", url })),
+      on<string[]>("open-batch", (links) => setDialog({ kind: "batch", links })),
       on<null>("external-request", pullExternal),
       on<null>("open-add-dialog", () => setDialog((current) => current ?? { kind: "add" })),
       on<Queue[]>("queues-changed", setQueues),
@@ -273,7 +283,7 @@ export default function App() {
    */
   const checkUpdates = useCallback(async (mode: "auto" | "manual" | "inline"): Promise<UpdateInfo> => {
     const current = updateRef.current;
-    if (current && (current.phase.kind === "downloading" || current.phase.kind === "ready")) {
+    if (current && (current.phase.kind === "downloading" || current.phase.kind === "preparing" || current.phase.kind === "ready")) {
       if (mode === "manual") setUpdate({ ...current, open: true });
       return current.info;
     }
@@ -306,16 +316,19 @@ export default function App() {
     return () => { window.clearTimeout(first); window.clearInterval(timer); };
   }, [settings?.checkUpdates, checkUpdates]);
 
-  // Follow the installer download.
+  // Follow the installer download, then get it ready to install.
   useEffect(() => {
     if (update?.phase.kind !== "downloading") return;
     const gid = update.phase.gid;
     const item = downloads.find((entry) => entry.gid === gid);
     if (!item) return;
     if (item.status === "complete") {
-      // With automatic updates the new version installs itself once Namao is idle.
-      const auto = Boolean(settingsRef.current?.autoUpdate && update.info.installsItself && !update.open);
-      setUpdate({ ...update, phase: { kind: "ready", gid, auto }, open: !auto });
+      const show = update.open;
+      setUpdate({ ...update, phase: { kind: "preparing", gid } });
+      api.prepareUpdate(gid)
+        // Ready: offer the restart now, whether it was downloaded automatically or not.
+        .then(() => setUpdate((current) => current && { ...current, phase: { kind: "ready", gid }, open: true }))
+        .catch((error) => setUpdate((current) => current && { ...current, phase: { kind: "failed", message: errorText(error) }, open: show || true }));
       return;
     }
     if (item.status === "error" || item.status === "removed") {
@@ -326,23 +339,12 @@ export default function App() {
     if (Math.floor(progress) !== Math.floor(update.phase.progress)) setUpdate({ ...update, phase: { kind: "downloading", gid, progress } });
   }, [downloads, update]);
 
-  /** Install the downloaded update; if that fails, say so in the update window. */
-  const installUpdate = useCallback((gid: string) => {
-    api.installUpdate(gid).catch((error) => {
-      setUpdate((current) => current && { ...current, phase: { kind: "failed", message: `${errorText(error)}` }, open: true });
+  /** Restart into the prepared update; if that fails, say so in the update window. */
+  const restartToUpdate = useCallback(() => {
+    api.applyUpdate().catch((error) => {
+      setUpdate((current) => current && { ...current, phase: { kind: "failed", message: errorText(error) }, open: true });
     });
   }, []);
-
-  // Install an automatic update when nothing else is downloading.
-  const busy = downloads.some((item) => item.gid !== updateGid(update) && item.status === "active")
-    || media.some((job) => job.status === "downloading");
-  const autoInstall = update?.phase.kind === "ready" && update.phase.auto && !busy ? update.phase.gid : null;
-  useEffect(() => {
-    if (!autoInstall) return;
-    toast(`Installing Namao ${updateRef.current?.info.version ?? ""}. It opens again in a moment.`);
-    const timer = window.setTimeout(() => installUpdate(autoInstall), 4000);
-    return () => window.clearTimeout(timer);
-  }, [autoInstall, toast, installUpdate]);
 
   const ask = useCallback((next: Dialog) => {
     setDialog((current) => current ?? next);
@@ -350,24 +352,27 @@ export default function App() {
   }, []);
 
   // Requests from the browser extension. Those with nothing left to ask start
-  // right away; the others open a window one at a time.
+  // right away; the others open a window one at a time. With "Always ask"
+  // turned off nothing opens: files go to their folder, videos in the best quality.
   useEffect(() => {
     if (!settings || !external.length) return;
+    const asks = settings.confirmBrowserDownloads;
     const barePage = (item: ExternalRequest) => item.kind === "download" && !item.referrer && !item.fileName && isVideoPage(item.url);
-    const quiet = (item: ExternalRequest) => item.kind === "media" ? Boolean(item.format)
-      : item.kind === "download" && !settings.confirmBrowserDownloads && !barePage(item);
+    const quiet = (item: ExternalRequest) => item.kind === "links" ? false
+      : item.kind === "media" ? Boolean(item.format) || !asks
+      : item.kind === "download" && !asks;
     const index = external.findIndex((item) => quiet(item) || !dialog);
     if (index < 0) return;
     const next = external[index];
     // More may have arrived since this render, so only take this one out.
     setExternal((queue) => queue.filter((item) => item !== next));
     const video: Dialog = { kind: "add", initial: { url: next.url, video: true, fromBrowser: true } };
-    if (next.kind === "media") {
-      if (!next.format) { ask(video); return; }
+    if (next.kind === "media" || (next.kind === "download" && !asks && barePage(next))) {
+      if (!quiet(next)) { ask(video); return; }
       api.startMedia({
-        source: next.url, title: next.pageTitle, format: next.format, playlist: false, playlistItems: [],
+        source: next.url, title: next.pageTitle, format: next.format || "best", playlist: false, playlistItems: [],
         downloadDir: null, subtitles: false, cookiesBrowser: "",
-      }).then((job) => toast(`Downloading ${job.title || "video"}`)).catch(() => ask(video));
+      }).then((job) => toast(`Downloading ${job.title || "video"}`)).catch((error) => asks ? ask(video) : fail(error));
       return;
     }
     if (next.kind === "links") { ask({ kind: "grabber", links: next.links, title: next.pageTitle || next.pageUrl, url: next.pageUrl }); return; }
@@ -596,6 +601,7 @@ export default function App() {
       if (mod && key === ",") { event.preventDefault(); setDialog({ kind: "settings" }); return; }
       if (mod && key === "j") { event.preventDefault(); setDialog({ kind: "scheduler", queueId: viewQueue?.id }); return; }
       if (mod && key === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); return; }
+      if (mod && key === "b") { event.preventDefault(); setNarrowNav((value) => !value); return; }
       if (typingTarget(event.target)) {
         if (event.key === "Escape" && event.target === searchRef.current) { setSearch(""); searchRef.current?.blur(); }
         return;
@@ -781,12 +787,12 @@ export default function App() {
   );
 
   return (
-    <div className={`app${detailsOpen && focusRow ? " with-details" : ""}`}
+    <div className={`app${detailsOpen && focusRow ? " with-details" : ""}${narrowNav ? " nav-narrow" : ""}`}
       onDragEnter={onDragEnter} onDragOver={(event) => event.preventDefault()} onDragLeave={onDragLeave} onDrop={onDrop}>
       <Sidebar view={view} counts={counts} categories={categories} queues={queues}
         onView={(next) => { setView(next); setSelected(new Set()); }}
         onTool={(tool) => setDialog(tool === "scheduler" ? { kind: "scheduler", queueId: viewQueue?.id } : { kind: tool })}
-        onNewQueue={() => setDialog({ kind: "new-queue" })} />
+        onNewQueue={() => setDialog({ kind: "new-queue" })} narrow={narrowNav} onNarrow={setNarrowNav} />
       <main className="main">
         <Toolbar
           canResume={selectedRows.some(canResume)} canPause={selectedRows.some(canPause)} canStop={selectedRows.some(canStop)}
@@ -812,10 +818,10 @@ export default function App() {
         )}
         {updateBadge && (
           <div className="banner accent">
-            <span className="truncate">{updateBadge.phase.kind === "ready" && updateBadge.phase.auto ? `Namao ${updateBadge.info.version} installs when your downloads finish` : updateBadge.phase.kind === "ready" ? `Namao ${updateBadge.info.version} is ready to install` : updateBadge.phase.kind === "downloading" ? `Downloading Namao ${updateBadge.info.version}…` : `Namao ${updateBadge.info.version} is available`}</span>
-            {updateBadge.phase.kind === "ready" && updateBadge.phase.auto
-              ? <button className="primary" onClick={() => { if (updateBadge.phase.kind === "ready") installUpdate(updateBadge.phase.gid); }}>Install now</button>
-              : <button className="primary" onClick={() => setUpdate({ ...updateBadge, open: true })}>{updateBadge.phase.kind === "ready" ? "Install" : "Details"}</button>}
+            <span className="truncate">{updateBadge.phase.kind === "ready" ? `Namao ${updateBadge.info.version} is ready. It installs when you quit Namao, or restart now.` : updateBadge.phase.kind === "preparing" ? `Getting Namao ${updateBadge.info.version} ready…` : updateBadge.phase.kind === "downloading" ? `Downloading Namao ${updateBadge.info.version}…` : `Namao ${updateBadge.info.version} is available`}</span>
+            {updateBadge.phase.kind === "ready"
+              ? <button className="primary" onClick={restartToUpdate}>Restart now</button>
+              : <button className="primary" onClick={() => setUpdate({ ...updateBadge, open: true })}>Details</button>}
             {updateBadge.phase.kind === "offer" && <button className="icon-button" aria-label="Dismiss" onClick={() => setUpdate(null)}><X size={15} /></button>}
           </div>
         )}
@@ -858,7 +864,7 @@ export default function App() {
           onSettings={setSettings}
           onAdded={(item, openWhenDone) => {
             setSelected(new Set([item.gid])); setFocusId(item.gid);
-            if (openWhenDone) localStorage.setItem(OPEN_WHEN_DONE, JSON.stringify([...readIds(OPEN_WHEN_DONE).slice(-200), item.gid]));
+            if (openWhenDone) rememberOpenWhenDone(item.gid);
             api.listQueues().then(setQueues).catch(() => {});
           }}
           onVideo={(job) => {
@@ -890,7 +896,7 @@ export default function App() {
       {dialog?.kind === "settings" && (
         <SettingsDialog initial={settings} initialTab={dialog.tab} theme={theme} onTheme={setTheme} onClose={() => setDialog(null)} onSaved={setSettings} onToast={toast}
           update={update} onCheckUpdates={() => checkUpdates("inline")} onDownloadUpdate={() => { void downloadUpdate(undefined, false); }}
-          onInstallUpdate={() => { if (update?.phase.kind === "ready") installUpdate(update.phase.gid); }} />
+          onInstallUpdate={restartToUpdate} />
       )}
       {dialog?.kind === "welcome" && (
         <WelcomeDialog settings={settings} theme={theme} onTheme={setTheme} onToast={toast}
@@ -908,7 +914,7 @@ export default function App() {
           onNow={() => { void downloadUpdate(); }}
           onLater={() => setUpdate(null)}
           onSkip={() => { localStorage.setItem("namao-skip-version", update.info.version); setUpdate(null); }}
-          onInstall={() => { if (update.phase.kind === "ready") installUpdate(update.phase.gid); }}
+          onInstall={restartToUpdate}
           onClose={() => setUpdate({ ...update, open: false })} />
       )}
       {dialog?.kind === "feeds" && <FeedsDialog onClose={() => setDialog(null)} onToast={toast} onDownload={(url) => setDialog({ kind: "add", initial: { url } })} />}

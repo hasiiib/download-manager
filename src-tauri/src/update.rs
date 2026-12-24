@@ -94,99 +94,157 @@ pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, 
     })
 }
 
-/// Open the downloaded installer and quit, so it can replace this copy.
+/// Get the downloaded update ready to install: check it opens, and on macOS
+/// copy the new app out of the disk image. Installing then only needs a restart.
 #[tauri::command]
-pub async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>, gid: String) -> Result<(), String> {
+pub async fn prepare_update(state: State<'_, AppState>, gid: String) -> Result<(), String> {
     let path = state.downloads.lock().map_err(|e| e.to_string())?.get(&gid)
         .and_then(crate::downloads::primary_path).ok_or("The update has not finished downloading")?;
+    if !path.is_file() { return Err("The downloaded update is missing. Download it again.".into()); }
     #[cfg(target_os = "macos")]
-    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dmg")) {
-        // Replace this copy of Namao in place, then reopen it.
-        let dmg = path.clone();
-        tauri::async_runtime::spawn_blocking(move || replace_from_disk_image(&dmg)).await.map_err(|e| e.to_string())??;
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            app.exit(0);
-        });
-        return Ok(());
+    let path = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dmg")) {
+        tauri::async_runtime::spawn_blocking(move || stage_from_disk_image(&path)).await.map_err(|e| e.to_string())??
+    } else { path };
+    *state.staged_update.lock().map_err(|e| e.to_string())? = Some(path);
+    Ok(())
+}
+
+/// Restart into the prepared update.
+#[tauri::command]
+pub async fn apply_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let staged = state.staged_update.lock().map_err(|e| e.to_string())?.take().ok_or("No update is ready to install")?;
+    if let Err(error) = launch_install(&state.data_dir, &staged, true) {
+        // Keep it, so it can be tried again or installed when Namao quits.
+        *state.staged_update.lock().map_err(|e| e.to_string())? = Some(staged);
+        return Err(error);
     }
-    // Windows and Linux installers upgrade the existing installation in place.
-    #[cfg(target_os = "windows")]
-    {
-        // Passive mode shows only a progress bar, and /R reopens Namao afterwards.
-        let is = |ext: &str| path.extension().is_some_and(|value| value.eq_ignore_ascii_case(ext));
-        let mut command = if is("msi") {
-            let mut command = std::process::Command::new("msiexec");
-            command.arg("/i").arg(&path).arg("/passive");
-            command
-        } else {
-            let mut command = std::process::Command::new(&path);
-            command.args(["/P", "/R"]);
-            command
-        };
-        command.spawn().map_err(|error| format!("Could not start the installer: {error}"))?;
-    }
-    #[cfg(not(target_os = "windows"))]
-    crate::platform::open_path(&path)?;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(if cfg!(target_os = "macos") { 300 } else { 1500 })).await;
         app.exit(0);
     });
     Ok(())
 }
 
-/// Copy the new app out of the disk image, then, once Namao has quit, swap it
-/// into the current app's place (usually /Applications/Namao.app) and reopen.
+/// A prepared update that was not applied installs when Namao quits.
+pub fn install_on_exit(state: &AppState) {
+    let staged = state.staged_update.lock().ok().and_then(|mut staged| staged.take());
+    // Linux packages need the software installer and a password, which would be odd at quit.
+    if let Some(staged) = staged.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))) {
+        if let Err(error) = launch_install(&state.data_dir, &staged, false) { eprintln!("Update not installed: {error}"); }
+    }
+}
+
+/// Start replacing this copy of Namao with `staged`. It runs once Namao has
+/// quit, and with `relaunch` opens the new version afterwards.
+fn launch_install(data_dir: &std::path::Path, staged: &std::path::Path, relaunch: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if staged.extension().is_some_and(|ext| ext == "app") {
+        let script = swap_script(std::process::id(), &current_bundle()?, staged, &data_dir.join("update.log"), relaunch);
+        std::process::Command::new("/bin/sh").args(["-c", &script]).spawn().map_err(|e| format!("Could not start the update: {e}"))?;
+        return Ok(());
+    }
+    let _ = data_dir;
+    #[cfg(target_os = "windows")]
+    {
+        // Passive mode shows only a progress bar; /R reopens Namao afterwards.
+        let is = |ext: &str| staged.extension().is_some_and(|value| value.eq_ignore_ascii_case(ext));
+        let mut command = if is("msi") {
+            let mut command = std::process::Command::new("msiexec");
+            command.arg("/i").arg(staged).arg("/passive");
+            command
+        } else {
+            let mut command = std::process::Command::new(staged);
+            command.arg("/P");
+            if relaunch { command.arg("/R"); }
+            command
+        };
+        command.spawn().map_err(|error| format!("Could not start the installer: {error}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = relaunch;
+        crate::platform::open_path(staged)
+    }
+}
+
+/// The app bundle to replace (usually /Applications/Namao.app).
 #[cfg(target_os = "macos")]
-fn replace_from_disk_image(dmg: &std::path::Path) -> Result<(), String> {
-    use std::process::Command;
+fn current_bundle() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let current = exe.ancestors().find(|path| path.extension().is_some_and(|ext| ext == "app"))
         .map(std::path::Path::to_path_buf).ok_or("Namao is not running from an app bundle")?;
-    let target = if current.to_string_lossy().contains("/AppTranslocation/") || current.starts_with("/Volumes") {
+    Ok(if current.to_string_lossy().contains("/AppTranslocation/") || current.starts_with("/Volumes") {
         std::path::PathBuf::from("/Applications/Namao.app")
-    } else { current };
+    } else { current })
+}
 
+/// Copy the new app out of the disk image into a private folder and check it.
+#[cfg(target_os = "macos")]
+fn stage_from_disk_image(dmg: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use std::process::Command;
     let output = Command::new("/usr/bin/hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen"]).arg(dmg)
         .output().map_err(|e| format!("Could not open the update: {e}"))?;
-    if !output.status.success() { return Err("Could not open the downloaded update. It may be damaged; download it again.".into()); }
+    if !output.status.success() { return Err("The downloaded update is damaged. Download it again.".into()); }
     let mount = String::from_utf8_lossy(&output.stdout).lines()
         .filter_map(|line| line.split('\t').next_back()).map(str::trim)
         .find(|field| field.starts_with("/Volumes/")).map(std::path::PathBuf::from)
-        .ok_or("Could not find the mounted update")?;
+        .ok_or("Could not find the opened update")?;
     let staging = std::env::temp_dir().join("namao-update");
     let _ = std::fs::remove_dir_all(&staging);
+    let staged = staging.join("Namao.app");
     let copied = std::fs::read_dir(&mount).ok().into_iter().flatten().filter_map(Result::ok).map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "app"))
         .ok_or_else(|| "The update does not contain Namao.app".to_string())
         .and_then(|app| {
             std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-            let status = Command::new("/usr/bin/ditto").arg(&app).arg(staging.join("Namao.app")).status().map_err(|e| e.to_string())?;
+            let status = Command::new("/usr/bin/ditto").arg(&app).arg(&staged).status().map_err(|e| e.to_string())?;
             if status.success() { Ok(()) } else { Err("Could not copy the update".to_string()) }
         });
     let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-quiet"]).arg(&mount).status();
     copied?;
-
-    let script = swap_script(std::process::id(), &target, &staging);
-    Command::new("/bin/sh").args(["-c", &script]).spawn().map_err(|e| format!("Could not start the update: {e}"))?;
-    Ok(())
+    let executable = staged.join("Contents/MacOS/namao");
+    if !executable.is_file() || !staged.join("Contents/Info.plist").is_file() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err("The update is incomplete. Download it again.".into());
+    }
+    Ok(staged)
 }
 
-/// Shell script that waits for `pid` to quit, replaces `target` with
-/// `staging/Namao.app` (asking for an administrator if needed) and reopens it.
+/// Shell script that waits for `pid` to quit, then puts `staged` in place of
+/// `target`. The new copy is placed next to the old one first and then
+/// swapped in by renaming, so a failure never leaves a half-copied app; if
+/// that isn't allowed it asks for an administrator. Everything is logged.
 #[cfg(target_os = "macos")]
-fn swap_script(pid: u32, target: &std::path::Path, staging: &std::path::Path) -> String {
+fn swap_script(pid: u32, target: &std::path::Path, staged: &std::path::Path, log: &std::path::Path, relaunch: bool) -> String {
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     let path = |path: &std::path::Path| quote(&path.to_string_lossy());
-    let swap = format!("rm -rf {target} && /usr/bin/ditto {source} {target}", target = path(target), source = path(&staging.join("Namao.app")));
-    let elevated = format!("do shell script \"{}\" with administrator privileges", swap.replace('\\', "\\\\").replace('"', "\\\""));
+    let parent = target.parent().unwrap_or(std::path::Path::new("/Applications"));
+    let fresh = parent.join(format!(".Namao-update-{pid}.app"));
+    let old = parent.join(format!(".Namao-old-{pid}.app"));
+    let elevated_swap = format!("rm -rf {t} && /usr/bin/ditto {s} {t}", t = path(target), s = path(staged));
+    let elevated = format!("do shell script \"{}\" with administrator privileges", elevated_swap.replace('\\', "\\\\").replace('"', "\\\""));
+    let staging = staged.parent().unwrap_or(staged);
     format!(
-        "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-         if ! ( {swap} ) 2>/dev/null; then /usr/bin/osascript -e {elevated}; fi\n\
+        "exec >>{log} 2>&1\n\
+         echo \"== $(date '+%Y-%m-%d %H:%M:%S') updating {t_display}\"\n\
+         while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+         rm -rf {fresh} {old}\n\
+         if /usr/bin/ditto {staged} {fresh} && mv {target} {old} && mv {fresh} {target}; then\n\
+         \x20 echo installed; rm -rf {old}\n\
+         else\n\
+         \x20 echo 'could not replace it directly, asking for permission'\n\
+         \x20 [ -e {target} ] || mv {old} {target}\n\
+         \x20 rm -rf {fresh}\n\
+         \x20 /usr/bin/osascript -e {elevated} && echo 'installed with permission' || echo 'update failed'\n\
+         fi\n\
          /usr/bin/xattr -dr com.apple.quarantine {target} 2>/dev/null\n\
          rm -rf {staging}\n\
-         open {target}\n",
-        elevated = quote(&elevated), target = path(target), staging = path(staging))
+         {open}\n",
+        log = path(log), t_display = target.to_string_lossy().replace(['"', '$', '`', '\\'], "_"),
+        fresh = path(&fresh), old = path(&old), staged = path(staged), target = path(target),
+        elevated = quote(&elevated), staging = path(staging),
+        open = if relaunch { format!("open {}", path(target)) } else { String::new() })
 }
 
 #[cfg(test)]
@@ -198,22 +256,27 @@ mod tests {
     fn update_swap_replaces_the_app_after_it_quits() {
         let root = std::env::temp_dir().join(format!("namao swap test {}", uuid::Uuid::new_v4()));
         let target = root.join("Bob's Apps/Namao.app");
-        let staging = root.join("staging dir");
+        let staged = root.join("staging dir/Namao.app");
+        let log = root.join("update.log");
         std::fs::create_dir_all(target.join("Contents")).unwrap();
         std::fs::write(target.join("Contents/version"), "old").unwrap();
-        std::fs::create_dir_all(staging.join("Namao.app/Contents")).unwrap();
-        std::fs::write(staging.join("Namao.app/Contents/version"), "new").unwrap();
+        std::fs::create_dir_all(staged.join("Contents")).unwrap();
+        std::fs::write(staged.join("Contents/version"), "new").unwrap();
         let mut waiting = std::process::Command::new("sleep").arg("1").spawn().unwrap();
         let pid = waiting.id();
         // Collect the finished process as the system does when Namao quits.
         let reaper = std::thread::spawn(move || { let _ = waiting.wait(); });
-        // Run everything except reopening the app.
-        let script: String = swap_script(pid, &target, &staging).lines().filter(|line| !line.trim_start().starts_with("open ")).collect::<Vec<_>>().join("\n");
+        let script = swap_script(pid, &target, &staged, &log, false);
+        assert!(!script.contains("open '"));
         let status = std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
         let _ = reaper.join();
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(target.join("Contents/version")).unwrap(), "new");
-        assert!(!staging.exists());
+        assert!(!staged.parent().unwrap().exists(), "the staging folder is removed");
+        let leftovers: Vec<_> = std::fs::read_dir(target.parent().unwrap()).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
+        assert_eq!(leftovers.len(), 1, "only the app is left: {leftovers:?}");
+        assert!(std::fs::read_to_string(&log).unwrap().contains("installed"));
+        assert!(swap_script(1, &target, &staged, &log, true).contains("open '"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

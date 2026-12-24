@@ -10,7 +10,8 @@ import { bytes } from "../format";
 import { Current, Field, Modal, Segmented, Toggle } from "../ui";
 import type { Theme } from "./SettingsDialog";
 
-export type UpdatePhase = { kind: "offer" } | { kind: "downloading"; gid: string; progress: number } | { kind: "ready"; gid: string; auto?: boolean } | { kind: "failed"; message: string };
+export type UpdatePhase = { kind: "offer" } | { kind: "downloading"; gid: string; progress: number } | { kind: "preparing"; gid: string }
+  | { kind: "ready"; gid: string } | { kind: "failed"; message: string };
 
 /** Release notes from GitHub are markdown. Show them as plain, readable lines. */
 function plainNotes(notes: string): string[] {
@@ -37,13 +38,13 @@ export function UpdateDialog({ info, phase, onNow, onLater, onSkip, onInstall, o
     <span className="spacer" />
     <button onClick={onLater}>Later</button>
     <button className="primary" onClick={onNow}><DownloadIcon size={15} />{info.assetUrl ? "Download now" : "Open download page"}</button>
-  </> : phase.kind === "downloading" ? <>
+  </> : phase.kind === "downloading" || phase.kind === "preparing" ? <>
     <span className="spacer" />
     <button onClick={onClose}>Hide</button>
   </> : phase.kind === "ready" ? <>
     <span className="spacer" />
-    <button onClick={onClose}>Install later</button>
-    <button className="primary" onClick={onInstall}><Rocket size={15} />Install and restart</button>
+    <button onClick={onClose}>Later</button>
+    <button className="primary" onClick={onInstall}><Rocket size={15} />Restart now</button>
   </> : <>
     <button className="ghost" onClick={() => openUrl(info.pageUrl).catch(() => {})}><ExternalLink size={14} />Release page</button>
     <span className="spacer" />
@@ -52,7 +53,7 @@ export function UpdateDialog({ info, phase, onNow, onLater, onSkip, onInstall, o
   </>;
 
   return (
-    <Modal title="Update available" onClose={phase.kind === "offer" ? onLater : onClose} width={500} className="update" footer={footer}>
+    <Modal title={phase.kind === "ready" ? "Update ready" : "Update available"} onClose={phase.kind === "offer" ? onLater : onClose} width={500} className="update" footer={footer}>
       <div className="update-hero">
         <Logo size={44} />
         <div>
@@ -66,7 +67,13 @@ export function UpdateDialog({ info, phase, onNow, onLater, onSkip, onInstall, o
           <span className="num muted">{Math.floor(phase.progress)}%. Downloading with Namao. You can keep working.</span>
         </div>
       )}
-      {phase.kind === "ready" && <p className="form-note good"><PartyPopper size={14} />Downloaded. Namao closes, installs the new version over this one and opens again.</p>}
+      {phase.kind === "preparing" && (
+        <div className="update-progress">
+          <Current value={0} state="flow" />
+          <span className="muted">Getting the new version ready…</span>
+        </div>
+      )}
+      {phase.kind === "ready" && <p className="form-note good"><PartyPopper size={14} />Ready to install. Restart Namao to switch to the new version. Your downloads continue afterwards. If you choose Later, it installs the next time you quit Namao.</p>}
       {phase.kind === "failed" && <p className="form-error">{phase.message}</p>}
       {notes.length > 0 && phase.kind === "offer" && (
         <div className="update-notes" aria-label="What's new">
@@ -144,6 +151,7 @@ const SHORTCUTS: [string, string][] = [
   [MOD === "⌘" ? "⌘⌫" : "Delete", "Delete the selection"],
   ["↑ ↓", "Move through the list. Hold Shift to select"],
   ["I", "Show or hide details"],
+  [`${MOD}B`, "Show the sidebar as icons only"],
   [`${MOD}J`, "Scheduler"],
   [`${MOD},`, "Settings"],
   ["?", "This list"],

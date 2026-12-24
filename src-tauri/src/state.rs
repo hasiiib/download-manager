@@ -33,6 +33,10 @@ pub struct AppState {
     pub feeds: Mutex<BTreeMap<String, FeedSubscription>>,
     pub last_history_save: Mutex<Instant>,
     pub pending_external: Mutex<Vec<ExternalRequest>>,
+    /// Hand-offs waiting in the small "new download" window.
+    pub pending_prompts: Mutex<Vec<ExternalRequest>>,
+    /// The prepared update: on macOS the new app, elsewhere the installer.
+    pub staged_update: Mutex<Option<PathBuf>>,
     pub extension: Mutex<crate::extension::Contact>,
 }
 
@@ -58,7 +62,16 @@ impl AppState {
     pub fn push_external(&self, request: ExternalRequest) {
         // Downloads that start without a question stay in the background.
         let ask = self.settings_snapshot().map(|settings| settings.confirm_browser_downloads).unwrap_or(true);
-        let show = !request.starts_quietly(ask);
+        if request.kind != "links" && !request.starts_quietly(ask) {
+            // Asked in a small window of its own, in front of the browser, not in the main window.
+            if let Ok(mut pending) = self.pending_prompts.lock() {
+                if pending.len() < 200 { pending.push(request); }
+            }
+            crate::desktop::show_prompt_window(&self.app);
+            let _ = self.app.emit_to(crate::desktop::PROMPT_LABEL, "prompt-request", ());
+            return;
+        }
+        let show = request.kind == "links";
         if let Ok(mut pending) = self.pending_external.lock() {
             if pending.len() < 200 { pending.push(request); }
         }
@@ -97,6 +110,11 @@ pub fn show_main_window(app: &AppHandle) {
 #[tauri::command]
 pub fn take_external_requests(state: State<'_, AppState>) -> Result<Vec<ExternalRequest>, String> {
     Ok(std::mem::take(&mut *state.pending_external.lock().map_err(|e| e.to_string())?))
+}
+
+#[tauri::command]
+pub fn take_prompt_requests(state: State<'_, AppState>) -> Result<Vec<ExternalRequest>, String> {
+    Ok(std::mem::take(&mut *state.pending_prompts.lock().map_err(|e| e.to_string())?))
 }
 
 #[tauri::command]

@@ -251,7 +251,11 @@ export const api = {
   stopQueue: (id: string) => invoke<Queue[]>("stop_queue", { id }),
 
   checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
-  installUpdate: (gid: string) => invoke<void>("install_update", { gid }),
+  /** Check the downloaded update and get it ready, so a restart installs it. */
+  prepareUpdate: (gid: string) => invoke<void>("prepare_update", { gid }),
+  /** Quit, install the prepared update and open the new version. */
+  applyUpdate: () => invoke<void>("apply_update"),
+  takePrompts: () => invoke<ExternalRequest[]>("take_prompt_requests"),
   submitLinks: (links: string[]) => invoke<number>("submit_links", { links }),
   showMain: () => invoke<void>("show_main"),
   setDropBox: (visible: boolean) => invoke<void>("set_drop_box", { visible }),
