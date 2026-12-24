@@ -20,6 +20,8 @@ export interface DownloadOptions {
   mirrors?: string[];
   description?: string;
   queue?: string;
+  /** When the file already exists: "rename" keeps both, "overwrite" replaces it. */
+  duplicate?: "rename" | "overwrite";
 }
 
 export interface Download {
@@ -139,6 +141,8 @@ export interface UpdateInfo {
   assetUrl: string; assetName: string; assetSize: number; publishedAt: string;
   /** The installer replaces this copy and reopens Namao without questions. */
   installsItself: boolean;
+  /** SHA-256 of the installer as GitHub reports it. Empty when unknown. */
+  sha256: string;
 }
 
 export interface GrabbedLink { url: string; name: string; extension: string; category: string; text: string }

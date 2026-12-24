@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, FolderOpen, Globe2, Loader2, 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText, type Download, type DownloadOptions, type MediaJob, type Probe, type Queue, type Settings } from "../api";
 import { bytes, extractLinks, isVideoPage, shortDate } from "../format";
-import { Field, FileIcon, Modal } from "../ui";
+import { Field, FileIcon, Modal, Segmented } from "../ui";
 import { useVideo, VideoOptions, VideoPanel } from "./video";
 
 export interface AddInitial {
@@ -52,6 +52,7 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
   const [limit, setLimit] = useState("");
   const [checksumType, setChecksumType] = useState("sha-256");
   const [checksum, setChecksum] = useState("");
+  const [onDuplicate, setOnDuplicate] = useState<"rename" | "overwrite">(settings.duplicateAction);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [referer, setReferer] = useState(initial?.referrer ?? "");
@@ -105,6 +106,8 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
   }, [trimmed, multiple, site]);
 
   const effectiveCategory = category || probe?.category || "";
+  /** The link or its file name is already in the list, or the file is in the folder. */
+  const duplicate = !isVideo && Boolean(probe && (probe.duplicate || probe.fileExists));
   const placeholderDir = probe?.directory || (settings.organizeByCategory ? "Sorted into a folder by category" : settings.downloadDir);
   const size = probe?.size ?? (initial?.fileSize || null);
 
@@ -150,9 +153,12 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
       mirrors: mirrors.split("\n").map((line) => line.trim()).filter(Boolean),
       description: description.trim(),
       queue: startPaused ? queueId : "",
+      duplicate: duplicate ? onDuplicate : undefined,
     };
     setBusy(true); setError("");
     try {
+      // Replace: the earlier download goes first, with its file.
+      if (duplicate && onDuplicate === "overwrite" && probe?.duplicate) await api.remove([probe.duplicate.gid], true);
       const added = await api.addDownload(trimmed, options);
       const folder = directory.trim();
       const rememberFor = category || probe?.category || "";
@@ -224,16 +230,24 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
             <button type="button" className="mini-text" onClick={() => onGrab(trimmed)}>List its files</button></p>
         )}
         {probe?.error && <p className="form-note warn"><AlertTriangle size={14} />{probe.error}. You can still try the download.</p>}
-        {probe?.duplicate && (
-          <p className="form-note warn">
-            <RotateCcw size={14} />
-            You already added this link on {shortDate(probe.duplicate.addedAt)}
-            {probe.duplicate.status === "complete" ? " and it finished." : "."} Adding it again saves a second copy.
-          </p>
-        )}
-        {probe?.fileExists && !probe.duplicate && (
-          <p className="form-note"><AlertTriangle size={14} />A file with this name is already in the folder.
-            {settings.duplicateAction === "rename" ? " The new one gets a number added to its name." : " It will be replaced."}</p>
+        {duplicate && probe && (
+          <div className="duplicate-card">
+            <p>
+              <RotateCcw size={14} />
+              <span>{probe.duplicate
+                ? <>You downloaded <strong>{probe.duplicate.name}</strong> before, on {shortDate(probe.duplicate.addedAt)}{probe.duplicate.status === "complete" ? "." : ", and it hasn't finished."}</>
+                : <>A file named <strong>{probe.fileName}</strong> is already in this folder.</>}</span>
+            </p>
+            <Segmented label="What to do with the earlier file" value={onDuplicate} onChange={setOnDuplicate} options={[
+              { value: "rename", label: "Keep both" },
+              { value: "overwrite", label: "Replace" },
+            ]} />
+            <small className="muted">{onDuplicate === "rename"
+              ? "The earlier file stays. The new one gets a number added to its name."
+              : probe.duplicate
+                ? "The earlier download and its file are deleted, and this one is saved in its place."
+                : "The file in the folder is replaced by this download."}</small>
+          </div>
         )}
 
         {isVideo && (

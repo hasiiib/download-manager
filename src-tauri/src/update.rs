@@ -23,6 +23,8 @@ pub struct UpdateInfo {
     pub published_at: String,
     /// The installer can replace this copy and reopen Namao without questions.
     pub installs_itself: bool,
+    /// SHA-256 of the installer as GitHub reports it, for checking the download.
+    pub sha256: String,
 }
 
 /// `1.2.10` → [1, 2, 10]. Pre-release suffixes (`-beta.1`) are ignored.
@@ -85,6 +87,10 @@ pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, 
         asset_name,
         published_at: text(release.get("published_at")),
         installs_itself: cfg!(any(target_os = "macos", target_os = "windows")),
+        sha256: asset.and_then(|asset| asset.get("digest")).and_then(Value::as_str)
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .filter(|hex| hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
+            .unwrap_or_default().to_ascii_lowercase(),
     })
 }
 

@@ -146,6 +146,8 @@ export default function App() {
   settingsRef.current = settings;
   const updateRef = useRef(update);
   updateRef.current = update;
+  const downloadsRef = useRef(downloads);
+  downloadsRef.current = downloads;
   const sourcesRef = useRef(new Set<string>());
   sourcesRef.current = new Set([...downloads.map((item) => item.source), ...media.map((job) => job.source)]);
 
@@ -250,7 +252,14 @@ export default function App() {
       return;
     }
     try {
-      const item = await api.addDownload(target.assetUrl, { fileName: target.assetName, category: "Programs" });
+      // Earlier copies of the installer share its name. Always fetch it fresh
+      // over them, and let the engine check it against GitHub's checksum.
+      const earlier = downloadsRef.current.filter((item) => item.source === target.assetUrl && item.status !== "active").map((item) => item.gid);
+      if (earlier.length) await api.remove(earlier, false).catch(() => 0);
+      const item = await api.addDownload(target.assetUrl, {
+        fileName: target.assetName, category: "Programs", duplicate: "overwrite",
+        checksum: target.sha256 ? `sha-256=${target.sha256}` : "",
+      });
       setUpdate({ info: target, phase: { kind: "downloading", gid: item.gid, progress: 0 }, open: show });
     } catch (error) {
       setUpdate({ info: target, phase: { kind: "failed", message: errorText(error) }, open: show });
@@ -317,6 +326,13 @@ export default function App() {
     if (Math.floor(progress) !== Math.floor(update.phase.progress)) setUpdate({ ...update, phase: { kind: "downloading", gid, progress } });
   }, [downloads, update]);
 
+  /** Install the downloaded update; if that fails, say so in the update window. */
+  const installUpdate = useCallback((gid: string) => {
+    api.installUpdate(gid).catch((error) => {
+      setUpdate((current) => current && { ...current, phase: { kind: "failed", message: `${errorText(error)}` }, open: true });
+    });
+  }, []);
+
   // Install an automatic update when nothing else is downloading.
   const busy = downloads.some((item) => item.gid !== updateGid(update) && item.status === "active")
     || media.some((job) => job.status === "downloading");
@@ -324,9 +340,9 @@ export default function App() {
   useEffect(() => {
     if (!autoInstall) return;
     toast(`Installing Namao ${updateRef.current?.info.version ?? ""}. It opens again in a moment.`);
-    const timer = window.setTimeout(() => { api.installUpdate(autoInstall).catch(fail); }, 4000);
+    const timer = window.setTimeout(() => installUpdate(autoInstall), 4000);
     return () => window.clearTimeout(timer);
-  }, [autoInstall, toast, fail]);
+  }, [autoInstall, toast, installUpdate]);
 
   const ask = useCallback((next: Dialog) => {
     setDialog((current) => current ?? next);
@@ -798,7 +814,7 @@ export default function App() {
           <div className="banner accent">
             <span className="truncate">{updateBadge.phase.kind === "ready" && updateBadge.phase.auto ? `Namao ${updateBadge.info.version} installs when your downloads finish` : updateBadge.phase.kind === "ready" ? `Namao ${updateBadge.info.version} is ready to install` : updateBadge.phase.kind === "downloading" ? `Downloading Namao ${updateBadge.info.version}…` : `Namao ${updateBadge.info.version} is available`}</span>
             {updateBadge.phase.kind === "ready" && updateBadge.phase.auto
-              ? <button className="primary" onClick={() => { if (updateBadge.phase.kind === "ready") api.installUpdate(updateBadge.phase.gid).catch(fail); }}>Install now</button>
+              ? <button className="primary" onClick={() => { if (updateBadge.phase.kind === "ready") installUpdate(updateBadge.phase.gid); }}>Install now</button>
               : <button className="primary" onClick={() => setUpdate({ ...updateBadge, open: true })}>{updateBadge.phase.kind === "ready" ? "Install" : "Details"}</button>}
             {updateBadge.phase.kind === "offer" && <button className="icon-button" aria-label="Dismiss" onClick={() => setUpdate(null)}><X size={15} /></button>}
           </div>
@@ -874,7 +890,7 @@ export default function App() {
       {dialog?.kind === "settings" && (
         <SettingsDialog initial={settings} initialTab={dialog.tab} theme={theme} onTheme={setTheme} onClose={() => setDialog(null)} onSaved={setSettings} onToast={toast}
           update={update} onCheckUpdates={() => checkUpdates("inline")} onDownloadUpdate={() => { void downloadUpdate(undefined, false); }}
-          onInstallUpdate={() => { if (update?.phase.kind === "ready") api.installUpdate(update.phase.gid).catch(fail); }} />
+          onInstallUpdate={() => { if (update?.phase.kind === "ready") installUpdate(update.phase.gid); }} />
       )}
       {dialog?.kind === "welcome" && (
         <WelcomeDialog settings={settings} theme={theme} onTheme={setTheme} onToast={toast}
@@ -892,7 +908,7 @@ export default function App() {
           onNow={() => { void downloadUpdate(); }}
           onLater={() => setUpdate(null)}
           onSkip={() => { localStorage.setItem("namao-skip-version", update.info.version); setUpdate(null); }}
-          onInstall={() => { if (update.phase.kind === "ready") api.installUpdate(update.phase.gid).catch(fail); }}
+          onInstall={() => { if (update.phase.kind === "ready") installUpdate(update.phase.gid); }}
           onClose={() => setUpdate({ ...update, open: false })} />
       )}
       {dialog?.kind === "feeds" && <FeedsDialog onClose={() => setDialog(null)} onToast={toast} onDownload={(url) => setDialog({ kind: "add", initial: { url } })} />}
