@@ -149,7 +149,7 @@ fn replace_from_disk_image(dmg: &std::path::Path) -> Result<(), String> {
 
 /// Shell script that waits for `pid` to quit, replaces `target` with
 /// `staging/Namao.app` (asking for an administrator if needed) and reopens it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn swap_script(pid: u32, target: &std::path::Path, staging: &std::path::Path) -> String {
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     let path = |path: &std::path::Path| quote(&path.to_string_lossy());
@@ -168,6 +168,7 @@ fn swap_script(pid: u32, target: &std::path::Path, staging: &std::path::Path) ->
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn update_swap_replaces_the_app_after_it_quits() {
         let root = std::env::temp_dir().join(format!("namao swap test {}", uuid::Uuid::new_v4()));
