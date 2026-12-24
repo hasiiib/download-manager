@@ -40,6 +40,9 @@ pub struct DownloadOptions {
     pub description: String,
     /// Queue to put the download in (empty = none).
     pub queue: String,
+    /// When the file already exists: "rename" keeps both, "overwrite"
+    /// replaces it. Empty follows the setting.
+    pub duplicate: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -144,6 +147,7 @@ pub fn validate_options(options: &DownloadOptions) -> Result<(), String> {
     }
     if options.connections > 32 { return Err("Connections must be 1–32".into()); }
     if options.queue.len() > 64 { return Err("Invalid queue".into()); }
+    if !matches!(options.duplicate.as_str(), "" | "rename" | "overwrite") { return Err("Invalid duplicate file action".into()); }
     if options.mirrors.len() > 16 { return Err("At most 16 mirror links".into()); }
     for mirror in &options.mirrors {
         let parsed = url::Url::parse(mirror).map_err(|_| format!("Invalid mirror link: {mirror}"))?;
@@ -166,17 +170,22 @@ pub fn destination_for(settings: &Settings, name_hint: &str, options: &DownloadO
     (settings.category_dir(category.as_deref()), category_name)
 }
 
-fn aria2_options(settings: &Settings, source: &str, options: &DownloadOptions, destination: &Path, torrent: bool, redownload: bool) -> Value {
+/// `resume` carries on from a partial file already on disk. Only a retry of
+/// the same download may do that: a new download that happens to have the
+/// name of an older file would otherwise keep the old file's bytes and only
+/// fetch the rest, which leaves a broken file of the right size.
+fn aria2_options(settings: &Settings, source: &str, options: &DownloadOptions, destination: &Path, torrent: bool, resume: bool) -> Value {
     let connections = if options.connections > 0 { options.connections } else { settings.connections };
     let mut value = json!({
         "dir": destination.to_string_lossy(),
         "split": connections.to_string(),
         "max-connection-per-server": aria2_server_connections(connections).to_string(),
         "min-split-size": format!("{}M", settings.min_split_size_mib),
-        "continue": (!redownload).to_string(),
+        "continue": resume.to_string(),
         "user-agent": if options.user_agent.trim().is_empty() { settings.effective_user_agent().to_string() } else { options.user_agent.trim().to_string() },
     });
-    if settings.duplicate_action == "overwrite" {
+    let duplicate = if options.duplicate.is_empty() { settings.duplicate_action.as_str() } else { options.duplicate.as_str() };
+    if duplicate == "overwrite" {
         value["allow-overwrite"] = json!("true");
     } else {
         value["auto-file-renaming"] = json!("true");
@@ -215,7 +224,7 @@ fn gid_from(value: &Value) -> Result<String, String> {
         .ok_or_else(|| "The engine returned an unexpected download id".into())
 }
 
-async fn submit(state: &AppState, payload: Payload, source: String, display_name: String, mut options: DownloadOptions, redownload: bool) -> Result<Download, String> {
+async fn submit(state: &AppState, payload: Payload, source: String, display_name: String, mut options: DownloadOptions, resume: bool) -> Result<Download, String> {
     validate_options(&options)?;
     options.file_name = options.file_name.trim().to_string();
     let settings = state.settings_snapshot()?;
@@ -224,7 +233,7 @@ async fn submit(state: &AppState, payload: Payload, source: String, display_name
         || util::extension_of(source.split(['?', '#']).next().unwrap_or(&source)).as_deref() == Some("torrent");
     let (destination, category) = destination_for(&settings, &name_hint, &options);
     fs::create_dir_all(&destination).map_err(|error| format!("Could not create folder {}: {error}", destination.display()))?;
-    let aria_options = aria2_options(&settings, &source, &options, &destination, torrent, redownload);
+    let aria_options = aria2_options(&settings, &source, &options, &destination, torrent, resume);
     let result = match payload {
         Payload::Uris(uris) => state.engine.rpc("addUri", vec![json!(uris), aria_options]).await?,
         Payload::Torrent(bytes) => state.engine.rpc("addTorrent", vec![json!(base64::engine::general_purpose::STANDARD.encode(bytes)), json!([]), aria_options]).await?,
@@ -270,13 +279,13 @@ pub async fn enqueue(state: &AppState, source: String, options: DownloadOptions)
     enqueue_inner(state, source, options, false).await
 }
 
-async fn enqueue_inner(state: &AppState, source: String, options: DownloadOptions, redownload: bool) -> Result<Download, String> {
+async fn enqueue_inner(state: &AppState, source: String, options: DownloadOptions, resume: bool) -> Result<Download, String> {
     let input = source.trim().to_string();
     validate_source(&input)?;
     if input.contains("://") && !input.starts_with("file://") || input.starts_with("magnet:") {
         let mut uris = vec![input.clone()];
         uris.extend(options.mirrors.iter().filter(|mirror| *mirror != &input).cloned());
-        return submit(state, Payload::Uris(uris), input, String::new(), options, redownload).await;
+        return submit(state, Payload::Uris(uris), input, String::new(), options, resume).await;
     }
     let path = if input.starts_with("file://") {
         url::Url::parse(&input).map_err(|e| e.to_string())?.to_file_path().map_err(|_| "Invalid file link")?
@@ -284,7 +293,7 @@ async fn enqueue_inner(state: &AppState, source: String, options: DownloadOption
     let bytes = read_metadata_file(&path)?;
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("Torrent").to_string();
     let payload = if util::extension_of(&input).as_deref() == Some("torrent") { Payload::Torrent(bytes) } else { Payload::Metalink(bytes) };
-    submit(state, payload, path.to_string_lossy().into_owned(), stem, options, redownload).await
+    submit(state, payload, path.to_string_lossy().into_owned(), stem, options, resume).await
 }
 
 fn read_metadata_file(path: &Path) -> Result<Vec<u8>, String> {
@@ -416,6 +425,12 @@ pub async fn probe_url(state: State<'_, AppState>, url: String, options: Option<
     let (directory, category) = destination_for(&settings, if probe.file_name.is_empty() { &url } else { &probe.file_name }, &options);
     probe.category = category;
     probe.file_exists = !probe.file_name.is_empty() && directory.join(&probe.file_name).exists();
+    if probe.duplicate.is_none() && !probe.file_name.is_empty() {
+        // A different link that saves to the same file counts as well.
+        let target = directory.join(&probe.file_name);
+        probe.duplicate = state.downloads.lock().ok()
+            .and_then(|entries| entries.values().find(|item| primary_path(item).is_some_and(|path| path == target)).cloned());
+    }
     probe.directory = directory.to_string_lossy().into_owned();
     Ok(probe)
 }
@@ -827,8 +842,9 @@ async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Down
     options.start_paused = false;
     if options.directory.is_empty() && !original.output_dir.is_empty() { options.directory = original.output_dir.clone(); }
     if original.is_torrent && original.options.file_name.is_empty() { options.file_name.clear(); }
-    let redownload = original.status == "complete";
-    let replacement = enqueue_inner(state, original.source.clone(), options, redownload).await?;
+    // A failed or stopped download carries on from its partial file; a finished one starts over.
+    let resume = original.status != "complete";
+    let replacement = enqueue_inner(state, original.source.clone(), options, resume).await?;
     let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
     entries.remove(gid);
     let _ = util::save_json(&state.history_path(), &*entries);
@@ -1278,11 +1294,16 @@ mod tests {
         assert_eq!(value["max-download-limit"], "300K");
         assert_eq!(value["pause"], "true");
         assert_eq!(value["out"], "x.zip");
-        assert_eq!(value["continue"], "true");
+        // A new download never continues an unrelated file with the same name.
+        assert_eq!(value["continue"], "false");
+        assert_eq!(value["auto-file-renaming"], "true");
+        let replace = DownloadOptions { duplicate: "overwrite".into(), ..Default::default() };
+        let replaced = aria2_options(&settings, "https://files.secure.test/a.zip", &replace, Path::new("/tmp/dl"), false, false);
+        assert_eq!(replaced["allow-overwrite"], "true");
         assert_eq!(value["max-connection-per-server"], "8");
         let ftp = aria2_options(&settings, "ftp://secure.test/a.zip", &DownloadOptions::default(), Path::new("/tmp"), false, true);
         assert_eq!(ftp["ftp-user"], "me");
-        assert_eq!(ftp["continue"], "false");
+        assert_eq!(ftp["continue"], "true");
     }
 
     #[test]

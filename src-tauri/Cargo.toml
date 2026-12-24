@@ -1,6 +1,6 @@
 [package]
 name = "namao"
-version = "1.1.1"
+version = "1.1.2"
 description = "Namao — a fast, cross-platform download manager"
 authors = ["Namao contributors"]
 edition = "2021"

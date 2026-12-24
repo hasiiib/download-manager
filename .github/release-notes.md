@@ -1,4 +1,4 @@
-- Check for updates in Settings now answers right there: you have the latest version, or the new one with a button to download and install it
-- New setting, Update automatically: new versions download in the background and install when no downloads are running, then Namao opens again
-- New setting, Take over every download: any file the browser starts to download goes to Namao, not only the listed file types (update the browser extension to use it)
-- A download sent from the browser now brings Namao's window in front of the browser, instead of opening behind it
+- Fixed: updates could fail to install because the new installer was mixed with an older file of the same name. Installers are now always downloaded fresh and checked against GitHub's checksum before installing
+- Fixed: a new download with the same name as an older file in the folder no longer continues from the old file, which could leave a broken file
+- When a link or file name was downloaded before, the download window asks whether to keep both or replace the earlier one
+- If an update can't be installed, the update window says why and offers to try again

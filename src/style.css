@@ -737,3 +737,13 @@ html.dropbox-root, html.dropbox-root body { background: var(--raised); }
 .update-panel-text > span { animation: update-text-in 0.25s var(--ease); }
 @keyframes update-text-in { from { opacity: 0; transform: translateY(3px); } }
 @media (prefers-reduced-motion: reduce) { .update-panel-text > span { animation: none; } }
+
+/* Same link or file name already downloaded: keep both or replace */
+.duplicate-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--radius); background: var(--hold-soft); border: 1px solid color-mix(in srgb, var(--hold) 30%, transparent); animation: duplicate-in 0.22s var(--ease); }
+.duplicate-card > p { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 12.5px; }
+.duplicate-card > p > svg { flex: none; margin-top: 2px; color: var(--hold); }
+.duplicate-card > p strong { font-weight: 600; word-break: break-all; }
+.duplicate-card .segmented { align-self: flex-start; }
+.duplicate-card > small { font-size: 12px; }
+@keyframes duplicate-in { from { opacity: 0; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .duplicate-card { animation: none; } }

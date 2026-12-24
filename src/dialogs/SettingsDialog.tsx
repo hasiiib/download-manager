@@ -215,7 +215,7 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                 label="Check for new versions" hint="Namao looks for a new release on GitHub when it opens, and twice a day after that." />
               <Toggle checked={draft.autoUpdate} onChange={(value) => set("autoUpdate", value)} disabled={!draft.checkUpdates}
                 label="Update automatically" hint="New versions download in the background and install when no downloads are running. Namao then opens again by itself. When this is off, Namao asks first." />
-              <Field label="If a file with the same name exists">
+              <Field label="If a file with the same name exists" hint="The download window lets you choose each time. This is what it suggests, and what downloads that start without a window do.">
                 <select value={draft.duplicateAction} onChange={(event) => set("duplicateAction", event.target.value as Settings["duplicateAction"])}>
                   <option value="rename">Keep both and number the new one</option>
                   <option value="overwrite">Replace the existing file</option>
