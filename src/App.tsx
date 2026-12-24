@@ -208,7 +208,7 @@ export default function App() {
       on<null>("external-request", pullExternal),
       on<null>("open-add-dialog", () => setDialog((current) => current ?? { kind: "add" })),
       on<Queue[]>("queues-changed", setQueues),
-      on<null>("check-updates", () => { void checkUpdates(true); }),
+      on<null>("check-updates", () => { void checkUpdates("manual").catch(() => {}); }),
       on<Partial<Download> & { mediaId?: string }>("download-finished", (item) => {
         const gid = item.gid;
         if (gid && gid === updateGid(updateRef.current)) return;
@@ -240,44 +240,62 @@ export default function App() {
   }, [pullExternal, recordSpeeds, toast, fail]);
 
   // ---------------------------------------------------------------- updates
-  const checkUpdates = useCallback(async (manual: boolean) => {
-    if (updateRef.current && updateRef.current.phase.kind !== "offer") {
-      setUpdate({ ...updateRef.current, open: true });
-      return;
-    }
-    try {
-      const info = await api.checkForUpdate();
-      localStorage.setItem("namao-update-checked", String(Date.now()));
-      if (!info.available) { if (manual) toast(`Namao ${info.current} is the latest version`); return; }
-      if (!manual && localStorage.getItem("namao-skip-version") === info.version) return;
-      setUpdate({ info, phase: { kind: "offer" }, open: true });
-    } catch (error) {
-      if (manual) toast(`Couldn't check for updates: ${errorText(error)}`, "error");
-    }
-  }, [toast]);
-
-  useEffect(() => {
-    if (!settings?.checkUpdates) return;
-    const first = window.setTimeout(() => { void checkUpdates(false); }, 3500);
-    const timer = window.setInterval(() => { void checkUpdates(false); }, UPDATE_INTERVAL);
-    return () => { window.clearTimeout(first); window.clearInterval(timer); };
-  }, [settings?.checkUpdates, checkUpdates]);
-
-  const downloadUpdate = useCallback(async () => {
-    const current = updateRef.current;
-    if (!current) return;
-    if (!current.info.assetUrl) {
-      openUrl(current.info.pageUrl).catch(fail);
+  /** Fetch the installer. `show` opens the update window to follow it. */
+  const downloadUpdate = useCallback(async (info?: UpdateInfo, show = true) => {
+    const target = info ?? updateRef.current?.info;
+    if (!target) return;
+    if (!target.assetUrl) {
+      openUrl(target.pageUrl).catch(fail);
       setUpdate(null);
       return;
     }
     try {
-      const item = await api.addDownload(current.info.assetUrl, { fileName: current.info.assetName, category: "Programs" });
-      setUpdate({ ...current, phase: { kind: "downloading", gid: item.gid, progress: 0 }, open: true });
+      const item = await api.addDownload(target.assetUrl, { fileName: target.assetName, category: "Programs" });
+      setUpdate({ info: target, phase: { kind: "downloading", gid: item.gid, progress: 0 }, open: show });
     } catch (error) {
-      setUpdate({ ...current, phase: { kind: "failed", message: errorText(error) }, open: true });
+      setUpdate({ info: target, phase: { kind: "failed", message: errorText(error) }, open: show });
     }
   }, [fail]);
+
+  /**
+   * "auto": the regular check in the background. "manual": from the tray menu,
+   * answers in a window. "inline": from Settings, which shows the answer itself.
+   * Resolves with what GitHub has; rejects when it can't be reached.
+   */
+  const checkUpdates = useCallback(async (mode: "auto" | "manual" | "inline"): Promise<UpdateInfo> => {
+    const current = updateRef.current;
+    if (current && (current.phase.kind === "downloading" || current.phase.kind === "ready")) {
+      if (mode === "manual") setUpdate({ ...current, open: true });
+      return current.info;
+    }
+    let info: UpdateInfo;
+    try {
+      info = await api.checkForUpdate();
+    } catch (error) {
+      if (mode === "manual") toast(`Couldn't check for updates: ${errorText(error)}`, "error");
+      throw error;
+    }
+    localStorage.setItem("namao-update-checked", String(Date.now()));
+    if (!info.available) {
+      if (mode === "manual") toast(`You have the latest version (Namao ${info.current})`);
+      if (current?.phase.kind === "offer") setUpdate(null);
+      return info;
+    }
+    if (mode === "auto") {
+      if (localStorage.getItem("namao-skip-version") === info.version) return info;
+      if (settingsRef.current?.autoUpdate && info.assetUrl) { await downloadUpdate(info, false); return info; }
+    }
+    setUpdate({ info, phase: { kind: "offer" }, open: mode !== "inline" });
+    return info;
+  }, [toast, downloadUpdate]);
+
+  useEffect(() => {
+    if (!settings?.checkUpdates) return;
+    const run = () => { checkUpdates("auto").catch(() => {}); };
+    const first = window.setTimeout(run, 3500);
+    const timer = window.setInterval(run, UPDATE_INTERVAL);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  }, [settings?.checkUpdates, checkUpdates]);
 
   // Follow the installer download.
   useEffect(() => {
@@ -285,7 +303,12 @@ export default function App() {
     const gid = update.phase.gid;
     const item = downloads.find((entry) => entry.gid === gid);
     if (!item) return;
-    if (item.status === "complete") { setUpdate({ ...update, phase: { kind: "ready", gid }, open: true }); return; }
+    if (item.status === "complete") {
+      // With automatic updates the new version installs itself once Namao is idle.
+      const auto = Boolean(settingsRef.current?.autoUpdate && update.info.installsItself && !update.open);
+      setUpdate({ ...update, phase: { kind: "ready", gid, auto }, open: !auto });
+      return;
+    }
     if (item.status === "error" || item.status === "removed") {
       setUpdate({ ...update, phase: { kind: "failed", message: item.error ?? "The download stopped" }, open: true });
       return;
@@ -293,6 +316,17 @@ export default function App() {
     const progress = percent(item);
     if (Math.floor(progress) !== Math.floor(update.phase.progress)) setUpdate({ ...update, phase: { kind: "downloading", gid, progress } });
   }, [downloads, update]);
+
+  // Install an automatic update when nothing else is downloading.
+  const busy = downloads.some((item) => item.gid !== updateGid(update) && item.status === "active")
+    || media.some((job) => job.status === "downloading");
+  const autoInstall = update?.phase.kind === "ready" && update.phase.auto && !busy ? update.phase.gid : null;
+  useEffect(() => {
+    if (!autoInstall) return;
+    toast(`Installing Namao ${updateRef.current?.info.version ?? ""}. It opens again in a moment.`);
+    const timer = window.setTimeout(() => { api.installUpdate(autoInstall).catch(fail); }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [autoInstall, toast, fail]);
 
   const ask = useCallback((next: Dialog) => {
     setDialog((current) => current ?? next);
@@ -762,8 +796,10 @@ export default function App() {
         )}
         {updateBadge && (
           <div className="banner accent">
-            <span className="truncate">{updateBadge.phase.kind === "ready" ? `Namao ${updateBadge.info.version} is ready to install` : updateBadge.phase.kind === "downloading" ? `Downloading Namao ${updateBadge.info.version}…` : `Namao ${updateBadge.info.version} is available`}</span>
-            <button className="primary" onClick={() => setUpdate({ ...updateBadge, open: true })}>{updateBadge.phase.kind === "ready" ? "Install" : "Details"}</button>
+            <span className="truncate">{updateBadge.phase.kind === "ready" && updateBadge.phase.auto ? `Namao ${updateBadge.info.version} installs when your downloads finish` : updateBadge.phase.kind === "ready" ? `Namao ${updateBadge.info.version} is ready to install` : updateBadge.phase.kind === "downloading" ? `Downloading Namao ${updateBadge.info.version}…` : `Namao ${updateBadge.info.version} is available`}</span>
+            {updateBadge.phase.kind === "ready" && updateBadge.phase.auto
+              ? <button className="primary" onClick={() => { if (updateBadge.phase.kind === "ready") api.installUpdate(updateBadge.phase.gid).catch(fail); }}>Install now</button>
+              : <button className="primary" onClick={() => setUpdate({ ...updateBadge, open: true })}>{updateBadge.phase.kind === "ready" ? "Install" : "Details"}</button>}
             {updateBadge.phase.kind === "offer" && <button className="icon-button" aria-label="Dismiss" onClick={() => setUpdate(null)}><X size={15} /></button>}
           </div>
         )}
@@ -837,7 +873,8 @@ export default function App() {
       )}
       {dialog?.kind === "settings" && (
         <SettingsDialog initial={settings} initialTab={dialog.tab} theme={theme} onTheme={setTheme} onClose={() => setDialog(null)} onSaved={setSettings} onToast={toast}
-          onCheckUpdates={() => { void checkUpdates(true); }} />
+          update={update} onCheckUpdates={() => checkUpdates("inline")} onDownloadUpdate={() => { void downloadUpdate(undefined, false); }}
+          onInstallUpdate={() => { if (update?.phase.kind === "ready") api.installUpdate(update.phase.gid).catch(fail); }} />
       )}
       {dialog?.kind === "welcome" && (
         <WelcomeDialog settings={settings} theme={theme} onTheme={setTheme} onToast={toast}
@@ -852,7 +889,7 @@ export default function App() {
       {dialog?.kind === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {update?.open && !dialog && (
         <UpdateDialog info={update.info} phase={update.phase}
-          onNow={downloadUpdate}
+          onNow={() => { void downloadUpdate(); }}
           onLater={() => setUpdate(null)}
           onSkip={() => { localStorage.setItem("namao-skip-version", update.info.version); setUpdate(null); }}
           onInstall={() => { if (update.phase.kind === "ready") api.installUpdate(update.phase.gid).catch(fail); }}

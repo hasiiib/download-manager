@@ -21,6 +21,8 @@ pub struct UpdateInfo {
     pub asset_name: String,
     pub asset_size: u64,
     pub published_at: String,
+    /// The installer can replace this copy and reopen Namao without questions.
+    pub installs_itself: bool,
 }
 
 /// `1.2.10` → [1, 2, 10]. Pre-release suffixes (`-beta.1`) are ignored.
@@ -82,6 +84,7 @@ pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, 
         asset_size: asset.and_then(|asset| asset.get("size")).and_then(Value::as_u64).unwrap_or(0),
         asset_name,
         published_at: text(release.get("published_at")),
+        installs_itself: cfg!(any(target_os = "macos", target_os = "windows")),
     })
 }
 
@@ -102,6 +105,22 @@ pub async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>, g
         return Ok(());
     }
     // Windows and Linux installers upgrade the existing installation in place.
+    #[cfg(target_os = "windows")]
+    {
+        // Passive mode shows only a progress bar, and /R reopens Namao afterwards.
+        let is = |ext: &str| path.extension().is_some_and(|value| value.eq_ignore_ascii_case(ext));
+        let mut command = if is("msi") {
+            let mut command = std::process::Command::new("msiexec");
+            command.arg("/i").arg(&path).arg("/passive");
+            command
+        } else {
+            let mut command = std::process::Command::new(&path);
+            command.args(["/P", "/R"]);
+            command
+        };
+        command.spawn().map_err(|error| format!("Could not start the installer: {error}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
     crate::platform::open_path(&path)?;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -208,6 +227,13 @@ mod tests {
             "Namao_1.1.0_amd64.deb", "Namao-1.1.0-1.x86_64.rpm", "namao-extension-chromium.zip"];
         assert_eq!(pick_asset(&names, "macos", "aarch64", false), Some("Namao_1.1.0_universal.dmg"));
         assert_eq!(pick_asset(&names, "windows", "x86_64", false), Some("Namao_1.1.0_x64-setup.exe"));
+        // The release workflow publishes installers under fixed names.
+        let fixed = ["Namao-macOS.dmg", "Namao-Windows-setup.exe", "Namao-Linux.deb"];
+        assert_eq!(pick_asset(&fixed, "macos", "aarch64", false), Some("Namao-macOS.dmg"));
+        assert_eq!(pick_asset(&fixed, "macos", "x86_64", false), Some("Namao-macOS.dmg"));
+        assert_eq!(pick_asset(&fixed, "windows", "x86_64", false), Some("Namao-Windows-setup.exe"));
+        assert_eq!(pick_asset(&fixed, "linux", "x86_64", true), Some("Namao-Linux.deb"));
+        assert_eq!(pick_asset(&fixed, "linux", "x86_64", false), None);
         assert_eq!(pick_asset(&names, "linux", "x86_64", true), Some("Namao_1.1.0_amd64.deb"));
         assert_eq!(pick_asset(&names, "linux", "x86_64", false), Some("Namao-1.1.0-1.x86_64.rpm"));
         let names = ["Namao-macOS.dmg", "Namao-Windows-setup.exe", "Namao-Linux.deb"];

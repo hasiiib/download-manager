@@ -105,7 +105,7 @@ pub fn start(app: AppHandle) {
                     let extensions = settings.browser_capture_types();
                     let body = serde_json::json!({
                         "ok": true, "app": "Namao", "version": env!("CARGO_PKG_VERSION"),
-                        "enabled": settings.browser_integration, "captureExtensions": extensions,
+                        "enabled": settings.browser_integration, "captureAll": settings.capture_all, "captureExtensions": extensions,
                         "excludeHosts": settings.capture_exclude_hosts,
                     });
                     respond(request, 200, body.to_string());

@@ -255,6 +255,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Once the window has been clicked it no longer needs to float.
+            if let WindowEvent::Focused(true) = event {
+                if window.label() == "main" { let _ = window.set_always_on_top(false); }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() != "main" { return; }
                 let keep_running = window.app_handle().try_state::<AppState>()

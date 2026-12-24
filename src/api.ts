@@ -137,6 +137,8 @@ export interface QueueUpdate {
 export interface UpdateInfo {
   available: boolean; current: string; version: string; notes: string; pageUrl: string;
   assetUrl: string; assetName: string; assetSize: number; publishedAt: string;
+  /** The installer replaces this copy and reopens Namao without questions. */
+  installsItself: boolean;
 }
 
 export interface GrabbedLink { url: string; name: string; extension: string; category: string; text: string }
@@ -183,8 +185,10 @@ export interface Settings {
   scanProgram: string;
   scanArgs: string;
   checkUpdates: boolean;
+  autoUpdate: boolean;
   showCompleteWindow: boolean;
   captureTypes: string[];
+  captureAll: boolean;
   dropTarget: boolean;
 }
 

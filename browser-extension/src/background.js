@@ -91,8 +91,10 @@ api.downloads.onCreated.addListener(async created => {
     if (excluded(hostOf(url), status.excludeHosts) || excluded(hostOf(created.referrer || ""), status.excludeHosts)) return;
     const item = await withFileName(created);
     const extension = extensionOf(item.filename) || extensionOf(url) || MIME_TYPES[(item.mime || "").split(";")[0]] || "";
-    const wanted = new Set([...(status.captureExtensions || []).map(value => String(value).toLowerCase()), "torrent", "metalink", "meta4"]);
-    if (!wanted.has(extension)) return;
+    if (!status.captureAll) {
+      const wanted = new Set([...(status.captureExtensions || []).map(value => String(value).toLowerCase()), "torrent", "metalink", "meta4"]);
+      if (!wanted.has(extension)) return;
+    }
     await send({
       kind: "download", url, referrer: item.referrer || "",
       // Without an extension it is only a temporary name; Namao finds the real one.

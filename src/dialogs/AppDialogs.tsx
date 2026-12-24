@@ -10,7 +10,7 @@ import { bytes } from "../format";
 import { Current, Field, Modal, Segmented, Toggle } from "../ui";
 import type { Theme } from "./SettingsDialog";
 
-export type UpdatePhase = { kind: "offer" } | { kind: "downloading"; gid: string; progress: number } | { kind: "ready"; gid: string } | { kind: "failed"; message: string };
+export type UpdatePhase = { kind: "offer" } | { kind: "downloading"; gid: string; progress: number } | { kind: "ready"; gid: string; auto?: boolean } | { kind: "failed"; message: string };
 
 /** Release notes from GitHub are markdown. Show them as plain, readable lines. */
 function plainNotes(notes: string): string[] {
