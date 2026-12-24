@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Namao</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon-48.png" alt="" width="24" height="24">
+    <strong>Namao</strong>
+    <span id="state" role="status">Checking…</span>
+  </header>
+  <main>
+    <button id="access" class="primary" type="button" hidden>Allow access to websites</button>
+    <div class="actions">
+      <button id="video" class="primary" type="button" disabled>Download video</button>
+      <button id="links" type="button" disabled>All links</button>
+    </div>
+    <p id="note" role="status" hidden></p>
+    <section>
+      <label><span>Take over downloads</span><input type="checkbox" role="switch" id="capture"></label>
+      <label><span>Button on videos</span><input type="checkbox" role="switch" id="videoButton"></label>
+      <label id="siteRow" hidden><span id="siteName"></span><input type="checkbox" role="switch" id="siteButton"></label>
+      <label><span>Video quality</span>
+        <select id="quality">
+          <option value="ask">Ask every time</option>
+          <option value="best">Best</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+          <option value="480p">480p</option>
+          <option value="mp3">Audio, MP3</option>
+        </select>
+      </label>
+    </section>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

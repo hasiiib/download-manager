@@ -1,0 +1,94 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Namao",
+  "version": "1.1.0",
+  "identifier": "com.namao.downloader",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Namao",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 940,
+        "minHeight": 600,
+        "visible": false,
+        "dragDropEnabled": false,
+        "backgroundColor": "#1b1c1f"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Fast download manager",
+    "longDescription": "Namao is a fast download manager with multi-connection acceleration, resume, scheduling, torrents, video downloads and browser integration.",
+    "copyright": "© 2026 Namao contributors",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../browser-extension/chromium/": "browser-extension/chromium/",
+      "../browser-extension/firefox/": "browser-extension/firefox/"
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "torrent"
+        ],
+        "mimeType": "application/x-bittorrent",
+        "name": "BitTorrent file",
+        "description": "BitTorrent metadata",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "metalink",
+          "meta4"
+        ],
+        "mimeType": "application/metalink4+xml",
+        "name": "Metalink file",
+        "description": "Metalink download description",
+        "role": "Viewer"
+      }
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "aria2"
+        ],
+        "recommends": [
+          "ffmpeg"
+        ]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "displayLanguageSelector": false,
+        "startMenuFolder": "Namao"
+      },
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+- Videos are now part of Add URL: paste a YouTube, Facebook or TikTok link and pick a quality
+- The speed at the top counts video downloads too
+- A new browser extension with a smaller button and a quality menu on videos, set up from inside Namao
+- Speed limit menu, whole-playlist picker, cookies from Vivaldi, and FFmpeg set up for you on Windows
+- The download engine restarts by itself if it stops
+- Many fixes for videos of unknown size, upright videos and pages with embedded players
