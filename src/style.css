@@ -721,3 +721,19 @@ html.dropbox-root, html.dropbox-root body { background: var(--raised); }
   .current.flow .current-fill { animation: none; background: var(--flow); }
   .queue-state.running, .st-active .dot, .current.flow .current-fill::before, .current.flow .current-fill::after { animation: none !important; }
 }
+
+/* Update check in Settings */
+.update-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--raised); transition: background 0.25s var(--ease), border-color 0.25s var(--ease); }
+.update-panel.accent { background: var(--accent-soft); border-color: var(--accent-line); }
+.update-panel.good { background: var(--done-soft); border-color: transparent; }
+.update-panel.bad { background: var(--fail-soft); border-color: transparent; }
+.update-panel-row { display: flex; align-items: center; gap: 12px; min-height: 30px; }
+.update-panel-row > button { flex: none; }
+.update-panel-text { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.update-panel-text > svg { flex: none; }
+.update-panel.good .update-panel-text > svg { color: var(--done); }
+.update-panel.bad .update-panel-text > svg { color: var(--fail); }
+.update-panel.accent .update-panel-text > svg { color: var(--accent); }
+.update-panel-text > span { animation: update-text-in 0.25s var(--ease); }
+@keyframes update-text-in { from { opacity: 0; transform: translateY(3px); } }
+@media (prefers-reduced-motion: reduce) { .update-panel-text > span { animation: none; } }

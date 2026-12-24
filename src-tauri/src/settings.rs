@@ -84,12 +84,18 @@ pub struct Settings {
     /// Look for a new release on GitHub when Namao starts.
     #[serde(default = "d_true")]
     pub check_updates: bool,
+    /// Download new versions in the background and install them when idle.
+    #[serde(default = "d_true")]
+    pub auto_update: bool,
     /// Show the "Download complete" window with Open / Show in folder.
     #[serde(default = "d_true")]
     pub show_complete_window: bool,
     /// File types taken over from the browser. Empty = every category except Images.
     #[serde(default)]
     pub capture_types: Vec<String>,
+    /// Take over every browser download, not only the file types listed.
+    #[serde(default = "d_true")]
+    pub capture_all: bool,
     /// Small always-on-top box to drop links on, with the current speed.
     #[serde(default)]
     pub drop_target: bool,
@@ -150,8 +156,10 @@ impl Settings {
             scan_program: String::new(),
             scan_args: d_scan_args(),
             check_updates: true,
+            auto_update: true,
             show_complete_window: true,
             capture_types: Vec::new(),
+            capture_all: true,
             drop_target: false,
         }
     }

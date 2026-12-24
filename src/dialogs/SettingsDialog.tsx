@@ -1,10 +1,11 @@
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as autostartEnabled } from "@tauri-apps/plugin-autostart";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Plus, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, FolderOpen, LoaderCircle, Plus, Rocket, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, errorText, on, type AppInfo, type ExtensionContact, type MediaTools, type Settings } from "../api";
+import { api, errorText, on, type AppInfo, type ExtensionContact, type MediaTools, type Settings, type UpdateInfo } from "../api";
 import { shortDate } from "../format";
-import { Field, Modal, Segmented, Toggle } from "../ui";
+import { Current, Field, Modal, Segmented, Toggle } from "../ui";
+import type { UpdatePhase } from "./AppDialogs";
 import { ExtensionDialog } from "./ExtensionDialog";
 
 export type Theme = "system" | "light" | "dark";
@@ -34,7 +35,65 @@ function NumberField({ label, value, min, max, onChange, hint, suffix }: {
   );
 }
 
-export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, onSaved, onToast, onCheckUpdates }: {
+type CheckState = { kind: "idle" } | { kind: "checking" } | { kind: "latest"; version: string } | { kind: "error"; message: string };
+
+/** Checks for a new version and shows the answer in place, with the next step. */
+function UpdatePanel({ version, update, autoUpdate, onCheck, onDownload, onInstall }: {
+  version: string;
+  update: { info: UpdateInfo; phase: UpdatePhase } | null;
+  autoUpdate: boolean;
+  onCheck: () => Promise<UpdateInfo>;
+  onDownload: () => void;
+  onInstall: () => void;
+}) {
+  const [check, setCheck] = useState<CheckState>({ kind: "idle" });
+  const run = async () => {
+    setCheck({ kind: "checking" });
+    try {
+      const info = await onCheck();
+      setCheck(info.available ? { kind: "idle" } : { kind: "latest", version: info.current });
+    } catch (err) { setCheck({ kind: "error", message: errorText(err) }); }
+  };
+
+  let tone = "";
+  let icon = null;
+  let text = `Namao ${version}`;
+  let action = <button onClick={run}>Check for updates</button>;
+  let progress: number | null = null;
+  if (check.kind === "checking") {
+    icon = <LoaderCircle size={15} className="spin" />; text = "Checking for updates…"; action = <button disabled>Check for updates</button>;
+  } else if (update?.phase.kind === "offer") {
+    tone = "accent"; icon = <Sparkles size={15} />; text = `Namao ${update.info.version} is available. You have ${update.info.current}.`;
+    action = <button className="primary" onClick={onDownload}>{autoUpdate && update.info.installsItself ? "Download and install" : "Download"}</button>;
+  } else if (update?.phase.kind === "downloading") {
+    tone = "accent"; icon = <LoaderCircle size={15} className="spin" />; text = `Downloading Namao ${update.info.version}… ${Math.floor(update.phase.progress)}%`;
+    action = <></>; progress = update.phase.progress;
+  } else if (update?.phase.kind === "ready") {
+    tone = "good"; icon = <Rocket size={15} />;
+    text = update.phase.auto ? `Namao ${update.info.version} is downloaded and installs when your downloads finish.` : `Namao ${update.info.version} is downloaded.`;
+    action = <button className="primary" onClick={onInstall}>Install and restart</button>;
+  } else if (update?.phase.kind === "failed") {
+    tone = "bad"; icon = <AlertCircle size={15} />; text = `The update didn't download: ${update.phase.message}`;
+    action = <button onClick={onDownload}>Try again</button>;
+  } else if (check.kind === "latest") {
+    tone = "good"; icon = <CheckCircle2 size={15} />; text = `You have the latest version (Namao ${check.version}).`;
+    action = <button onClick={run}>Check again</button>;
+  } else if (check.kind === "error") {
+    tone = "bad"; icon = <AlertCircle size={15} />; text = `Couldn't check for updates. ${check.message}`;
+    action = <button onClick={run}>Try again</button>;
+  }
+  return (
+    <div className={`update-panel ${tone}`} aria-live="polite">
+      <div className="update-panel-row">
+        <span className="update-panel-text">{icon}<span>{text}</span></span>
+        {action}
+      </div>
+      {progress !== null && <Current value={progress} state="flow" />}
+    </div>
+  );
+}
+
+export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, onSaved, onToast, update, onCheckUpdates, onDownloadUpdate, onInstallUpdate }: {
   initial: Settings;
   initialTab?: Tab;
   theme: Theme;
@@ -42,7 +101,10 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
   onClose: () => void;
   onSaved: (settings: Settings) => void;
   onToast: (text: string, tone?: "ok" | "error") => void;
-  onCheckUpdates: () => void;
+  update: { info: UpdateInfo; phase: UpdatePhase } | null;
+  onCheckUpdates: () => Promise<UpdateInfo>;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "general");
   const [draft, setDraft] = useState<Settings>(() => JSON.parse(JSON.stringify(initial)) as Settings);
@@ -145,8 +207,14 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                 label="Show a card when a download finishes" hint="With buttons to open the file or its folder." />
               <Toggle checked={draft.dropTarget} onChange={(value) => set("dropTarget", value)}
                 label="Show the drop box" hint="A small floating window that stays on top. Drag links onto it to download them." />
+              <Field label="Updates">
+                <UpdatePanel version={info?.version ?? "…"} update={update} autoUpdate={draft.autoUpdate}
+                  onCheck={onCheckUpdates} onDownload={onDownloadUpdate} onInstall={onInstallUpdate} />
+              </Field>
               <Toggle checked={draft.checkUpdates} onChange={(value) => set("checkUpdates", value)}
-                label="Check for new versions" hint="Namao looks for a new release on GitHub when it opens and asks before downloading it." />
+                label="Check for new versions" hint="Namao looks for a new release on GitHub when it opens, and twice a day after that." />
+              <Toggle checked={draft.autoUpdate} onChange={(value) => set("autoUpdate", value)} disabled={!draft.checkUpdates}
+                label="Update automatically" hint="New versions download in the background and install when no downloads are running. Namao then opens again by itself. When this is off, Namao asks first." />
               <Field label="If a file with the same name exists">
                 <select value={draft.duplicateAction} onChange={(event) => set("duplicateAction", event.target.value as Settings["duplicateAction"])}>
                   <option value="rename">Keep both and number the new one</option>
@@ -248,8 +316,10 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                 label="Take over downloads from the browser" hint="With the Namao extension installed, files you download in the browser come to Namao instead." />
               <Toggle checked={draft.confirmBrowserDownloads} onChange={(value) => set("confirmBrowserDownloads", value)} disabled={!draft.browserIntegration}
                 label="Ask before starting a download from the browser" hint="Shows the download window so you can rename or choose a folder." />
+              <Toggle checked={draft.captureAll} onChange={(value) => set("captureAll", value)} disabled={!draft.browserIntegration}
+                label="Take over every download" hint="Any file the browser starts to download goes to Namao. Turn this off to take only the file types below." />
               <Field label="File types to take over" hint="Separated by spaces. Leave empty to take every known type except images.">
-                <textarea rows={3} value={captureText} spellCheck={false} disabled={!draft.browserIntegration}
+                <textarea rows={3} value={captureText} spellCheck={false} disabled={!draft.browserIntegration || draft.captureAll}
                   placeholder="zip rar 7z exe msi dmg iso mp4 mkv mp3 pdf torrent …"
                   onChange={(event) => setCaptureText(event.target.value)} />
               </Field>
@@ -290,8 +360,7 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
               </Field>
               <Field label="Scanner arguments"><input value={draft.scanArgs} onChange={(event) => set("scanArgs", event.target.value)} spellCheck={false} /></Field>
               <div className="about-card">
-                <div><span className="muted">Version</span><strong>{info?.version ?? "…"}</strong>
-                  <button className="mini-text" onClick={onCheckUpdates}>Check for updates</button></div>
+                <div><span className="muted">Version</span><strong>{info?.version ?? "…"}</strong></div>
                 <div><span className="muted">Download engine</span><strong>{engine || "Not checked"}</strong>
                   <button className="mini-text" onClick={() => api.checkEngine().then(setEngine).catch((err) => setEngine(errorText(err)))}>Check</button></div>
                 <div><span className="muted">Video tool (yt-dlp)</span><strong>{!tools ? "…" : tools.ytDlp ?? "Not installed"}</strong>
@@ -300,6 +369,8 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                   {info && <button className="mini-text" onClick={() => api.revealPath(info.dataDir)}>Show</button>}</div>
                 <div><span className="muted">Browser connection port</span><strong>{info?.integrationPort}</strong></div>
               </div>
+              <UpdatePanel version={info?.version ?? "…"} update={update} autoUpdate={draft.autoUpdate}
+                onCheck={onCheckUpdates} onDownload={onDownloadUpdate} onInstall={onInstallUpdate} />
             </div>
           )}
         </div>

@@ -79,7 +79,18 @@ pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        // Newer macOS and Windows stop an app in the background from coming to
+        // the front by itself, so the window would open behind the browser.
+        // So it floats above other windows until it is clicked (see the
+        // Focused event in lib.rs), or for 15 seconds if it is left alone.
+        let _ = window.set_always_on_top(true);
         let _ = window.set_focus();
+        if window.is_focused().unwrap_or(false) { let _ = window.set_always_on_top(false); return; }
+        let window = window.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            let _ = window.set_always_on_top(false);
+        });
     }
 }
 
