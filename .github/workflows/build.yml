@@ -38,7 +38,7 @@ jobs:
       matrix:
         include:
           - name: macOS (Apple silicon and Intel)
-            os: macos-14
+            os: macos-latest
             args: --target universal-apple-darwin
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Windows
