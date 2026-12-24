@@ -65,6 +65,8 @@ fn build_state(app: &tauri::AppHandle) -> Result<AppState, String> {
         media, feeds: Mutex::new(feeds),
         last_history_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
         pending_external: Mutex::new(Vec::new()),
+        pending_prompts: Mutex::new(Vec::new()),
+        staged_update: Mutex::new(None),
         extension: Mutex::new(extension),
     })
 }
@@ -233,7 +235,10 @@ pub fn run() {
                 Ok(state) => {
                     let settings = state.settings_snapshot()?;
                     app.manage(state);
-                    if let Err(error) = tray::create(&handle, &settings) { eprintln!("Tray icon unavailable: {error}"); }
+                    match tray::create(&handle, &settings) {
+                        Ok(()) => tray::watch_connection(&handle),
+                        Err(error) => eprintln!("Tray icon unavailable: {error}"),
+                    }
                     extension::refresh_installed(&handle);
                     integration::start(handle.clone());
                     spawn_background_tasks(&handle);
@@ -260,6 +265,13 @@ pub fn run() {
                 if window.label() == "main" { let _ = window.set_always_on_top(false); }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                // Closing the "new download" window cancels that download; the window is kept for the next one.
+                if window.label() == desktop::PROMPT_LABEL {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let _ = window.app_handle().emit_to(desktop::PROMPT_LABEL, "prompt-dismiss", ());
+                    return;
+                }
                 if window.label() != "main" { return; }
                 let keep_running = window.app_handle().try_state::<AppState>()
                     .and_then(|state| state.settings_snapshot().ok()).is_some_and(|settings| settings.close_to_tray);
@@ -286,9 +298,9 @@ pub fn run() {
             queues::remove_from_queue, queues::move_in_queue, queues::start_queue, queues::stop_queue,
             grabber::grab_links,
             state::get_settings, state::save_settings, state::set_speed_limiter, state::check_engine,
-            state::app_info, state::take_external_requests,
+            state::app_info, state::take_external_requests, state::take_prompt_requests,
             extension::extension_status, extension::prepare_extension, extension::installed_browsers, extension::open_extensions_page,
-            update::check_for_update, update::install_update,
+            update::check_for_update, update::prepare_update, update::apply_update,
             desktop::submit_links, desktop::show_main, desktop::set_drop_box,
         ])
         .build(tauri::generate_context!())
@@ -301,7 +313,11 @@ pub fn run() {
                 handle_args(app, urls.into_iter().map(|url| url.to_string()).collect());
             }
             RunEvent::Exit => {
-                if let Some(state) = app.try_state::<AppState>() { state.shutdown(); }
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.shutdown();
+                    // An update that is ready but wasn't applied installs now.
+                    update::install_on_exit(&state);
+                }
             }
             _ => {}
         });

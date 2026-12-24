@@ -5,6 +5,32 @@ use crate::{integration::{ExternalLink, ExternalRequest}, state::AppState};
 use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
 
 pub const DROP_LABEL: &str = "drop";
+/// The small "new download" window for downloads caught from the browser.
+pub const PROMPT_LABEL: &str = "catch";
+
+/// Show the "new download" window in front of whatever app is in front,
+/// without bringing up the main window.
+pub fn show_prompt_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(PROMPT_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, PROMPT_LABEL, WebviewUrl::App("index.html".into()))
+        .title("New download")
+        .inner_size(500.0, 236.0)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .center()
+        .focused(true)
+        .build();
+    if let Err(error) = built { eprintln!("New download window unavailable: {error}"); }
+}
 
 /// Show or close the small always-on-top box that accepts dropped links.
 pub fn set_drop_target(app: &AppHandle, visible: bool) {

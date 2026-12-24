@@ -38,10 +38,9 @@ function NumberField({ label, value, min, max, onChange, hint, suffix }: {
 type CheckState = { kind: "idle" } | { kind: "checking" } | { kind: "latest"; version: string } | { kind: "error"; message: string };
 
 /** Checks for a new version and shows the answer in place, with the next step. */
-function UpdatePanel({ version, update, autoUpdate, onCheck, onDownload, onInstall }: {
+function UpdatePanel({ version, update, onCheck, onDownload, onInstall }: {
   version: string;
   update: { info: UpdateInfo; phase: UpdatePhase } | null;
-  autoUpdate: boolean;
   onCheck: () => Promise<UpdateInfo>;
   onDownload: () => void;
   onInstall: () => void;
@@ -64,14 +63,17 @@ function UpdatePanel({ version, update, autoUpdate, onCheck, onDownload, onInsta
     icon = <LoaderCircle size={15} className="spin" />; text = "Checking for updates…"; action = <button disabled>Check for updates</button>;
   } else if (update?.phase.kind === "offer") {
     tone = "accent"; icon = <Sparkles size={15} />; text = `Namao ${update.info.version} is available. You have ${update.info.current}.`;
-    action = <button className="primary" onClick={onDownload}>{autoUpdate && update.info.installsItself ? "Download and install" : "Download"}</button>;
+    action = <button className="primary" onClick={onDownload}>Download</button>;
   } else if (update?.phase.kind === "downloading") {
     tone = "accent"; icon = <LoaderCircle size={15} className="spin" />; text = `Downloading Namao ${update.info.version}… ${Math.floor(update.phase.progress)}%`;
     action = <></>; progress = update.phase.progress;
+  } else if (update?.phase.kind === "preparing") {
+    tone = "accent"; icon = <LoaderCircle size={15} className="spin" />; text = `Getting Namao ${update.info.version} ready…`;
+    action = <></>;
   } else if (update?.phase.kind === "ready") {
     tone = "good"; icon = <Rocket size={15} />;
-    text = update.phase.auto ? `Namao ${update.info.version} is downloaded and installs when your downloads finish.` : `Namao ${update.info.version} is downloaded.`;
-    action = <button className="primary" onClick={onInstall}>Install and restart</button>;
+    text = `Namao ${update.info.version} is ready. Restart to finish, or it installs when you quit Namao.`;
+    action = <button className="primary" onClick={onInstall}>Restart now</button>;
   } else if (update?.phase.kind === "failed") {
     tone = "bad"; icon = <AlertCircle size={15} />; text = `The update didn't download: ${update.phase.message}`;
     action = <button onClick={onDownload}>Try again</button>;
@@ -190,6 +192,11 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                   <button type="button" onClick={() => pickFolder(draft.downloadDir, (value) => set("downloadDir", value))}><FolderOpen size={15} />Browse</button>
                 </div>
               </Field>
+              <Toggle checked={draft.confirmBrowserDownloads} onChange={(value) => set("confirmBrowserDownloads", value)}
+                label="Always ask before downloading"
+                hint={draft.confirmBrowserDownloads
+                  ? "Downloads from the browser show a small window first, so you can rename the file or choose a folder."
+                  : "Downloads from the browser start right away in your download folder, with no window. Videos download in the best quality."} />
               <Field label="Appearance">
                 <Segmented label="Theme" value={theme} onChange={onTheme} options={[
                   { value: "system", label: "Match system" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" },
@@ -208,13 +215,13 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
               <Toggle checked={draft.dropTarget} onChange={(value) => set("dropTarget", value)}
                 label="Show the drop box" hint="A small floating window that stays on top. Drag links onto it to download them." />
               <Field label="Updates">
-                <UpdatePanel version={info?.version ?? "…"} update={update} autoUpdate={draft.autoUpdate}
+                <UpdatePanel version={info?.version ?? "…"} update={update}
                   onCheck={onCheckUpdates} onDownload={onDownloadUpdate} onInstall={onInstallUpdate} />
               </Field>
               <Toggle checked={draft.checkUpdates} onChange={(value) => set("checkUpdates", value)}
                 label="Check for new versions" hint="Namao looks for a new release on GitHub when it opens, and twice a day after that." />
               <Toggle checked={draft.autoUpdate} onChange={(value) => set("autoUpdate", value)} disabled={!draft.checkUpdates}
-                label="Update automatically" hint="New versions download in the background and install when no downloads are running. Namao then opens again by itself. When this is off, Namao asks first." />
+                label="Update automatically" hint="New versions download and get ready in the background. Namao then offers to restart, or installs the update the next time you quit it. When this is off, Namao asks before downloading." />
               <Field label="If a file with the same name exists" hint="The download window lets you choose each time. This is what it suggests, and what downloads that start without a window do.">
                 <select value={draft.duplicateAction} onChange={(event) => set("duplicateAction", event.target.value as Settings["duplicateAction"])}>
                   <option value="rename">Keep both and number the new one</option>
@@ -314,8 +321,6 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
               </div>
               <Toggle checked={draft.browserIntegration} onChange={(value) => set("browserIntegration", value)}
                 label="Take over downloads from the browser" hint="With the Namao extension installed, files you download in the browser come to Namao instead." />
-              <Toggle checked={draft.confirmBrowserDownloads} onChange={(value) => set("confirmBrowserDownloads", value)} disabled={!draft.browserIntegration}
-                label="Ask before starting a download from the browser" hint="Shows the download window so you can rename or choose a folder." />
               <Toggle checked={draft.captureAll} onChange={(value) => set("captureAll", value)} disabled={!draft.browserIntegration}
                 label="Take over every download" hint="Any file the browser starts to download goes to Namao. Turn this off to take only the file types below." />
               <Field label="File types to take over" hint="Separated by spaces. Leave empty to take every known type except images.">
@@ -369,7 +374,7 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                   {info && <button className="mini-text" onClick={() => api.revealPath(info.dataDir)}>Show</button>}</div>
                 <div><span className="muted">Browser connection port</span><strong>{info?.integrationPort}</strong></div>
               </div>
-              <UpdatePanel version={info?.version ?? "…"} update={update} autoUpdate={draft.autoUpdate}
+              <UpdatePanel version={info?.version ?? "…"} update={update}
                 onCheck={onCheckUpdates} onDownload={onDownloadUpdate} onInstall={onInstallUpdate} />
             </div>
           )}

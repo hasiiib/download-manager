@@ -41,7 +41,8 @@ impl ExternalRequest {
     /// True when nothing is left to ask, so the window doesn't need to open.
     pub fn starts_quietly(&self, ask_first: bool) -> bool {
         match self.kind.as_str() {
-            "media" => !self.format.is_empty(),
+            // With asking turned off a video without a chosen quality gets the best one.
+            "media" => !self.format.is_empty() || !ask_first,
             "download" => !ask_first,
             _ => false,
         }
@@ -174,7 +175,8 @@ mod tests {
     fn only_settled_requests_stay_in_the_background() {
         let request = |kind: &str, format: &str| ExternalRequest { kind: kind.into(), format: format.into(), ..Default::default() };
         assert!(request("media", "720p").starts_quietly(true));
-        assert!(!request("media", "").starts_quietly(false));
+        assert!(request("media", "").starts_quietly(false));
+        assert!(!request("media", "").starts_quietly(true));
         assert!(!request("download", "").starts_quietly(true));
         assert!(request("download", "").starts_quietly(false));
         assert!(!request("links", "").starts_quietly(false));

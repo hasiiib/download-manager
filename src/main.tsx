@@ -3,6 +3,7 @@ import React, { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App, { applyTheme } from "./App";
 import { DropBox } from "./DropBox";
+import { PromptWindow } from "./PromptWindow";
 import "./style.css";
 
 const saved = localStorage.getItem("namao-theme");
@@ -27,8 +28,9 @@ class Recover extends Component<{ children: ReactNode }, { error: Error | null }
   }
 }
 
-const isDropBox = getCurrentWindow().label === "drop";
+const label = getCurrentWindow().label;
+const root = label === "drop" ? <DropBox /> : label === "catch" ? <PromptWindow /> : <App />;
 
 createRoot(document.getElementById("root")!).render(
-  <React.StrictMode><Recover>{isDropBox ? <DropBox /> : <App />}</Recover></React.StrictMode>,
+  <React.StrictMode><Recover>{root}</Recover></React.StrictMode>,
 );

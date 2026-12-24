@@ -11,7 +11,8 @@ export function Modal({ title, onClose, children, footer, width = 560, className
   closeRef.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    const first = ref.current?.querySelector<HTMLElement>("[data-autofocus], input:not([type=checkbox]):not([disabled]), textarea, select, button.primary");
+    const first = ref.current?.querySelector<HTMLElement>("[data-autofocus]")
+      ?? ref.current?.querySelector<HTMLElement>("input:not([type=checkbox]):not([disabled]), textarea, select, button.primary");
     first?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
