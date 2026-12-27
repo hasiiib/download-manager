@@ -1,8 +1,7 @@
-- Updates: once a new version is downloaded, Namao gets it ready and offers Restart now. If you choose Later, it installs the next time you quit Namao
-- Updates install more reliably: the new version is put in place in one step, so a failed update never leaves a broken app, and every update is logged
-- Downloads caught from the browser open in a small window of their own, in front of the browser, instead of the main window
-- The download box is smaller: the file, its size and its folder up front, everything else under More options
-- New setting, Always ask before downloading: turn it off and browser downloads start right away in your download folder, with no window. Videos download in the best quality
-- The sidebar can shrink to icons only: click the button next to the name, or press Cmd+B (Ctrl+B on Windows and Linux)
-- Queues, Categories and Tools in the sidebar fold away with a click on their heading, and Namao remembers which ones you folded
-- The menu bar and tray icon shows the internet connection: green while you are online, red while you are not
+- The new download window always opens in front of every other window, also on Linux with Wayland, and it is smaller
+- Copy a link to a file and the same small window opens. With Always ask before downloading turned off, no window opens and the file starts downloading right away
+- New setting, Temporary folder: choose the drive where unfinished downloads are kept, so drive C doesn't fill up. Finished files move to your download folder by themselves
+- Leftover files are deleted automatically: partial data of downloads you remove, video parts, extra .torrent files and old Namao installers
+- Firefox keeps the extension after a restart. Settings, Browser, Add to your browser installs it with one click, or use Install Add-on From File
+- Easier setup in Chrome, Edge and Brave: click Add, turn on Developer mode, and drag the extension from the small Namao window onto the page. Namao tells you as soon as it is connected
+- If a finished file can't be moved, for example because the drive is full, Namao keeps it and Resume tries again

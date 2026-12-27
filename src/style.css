@@ -791,5 +791,21 @@ html.prompt-root, html.prompt-root body { background: var(--raised); overflow: h
 .prompt-shell .scrim { position: static; inset: auto; display: block; padding: 0; background: none; animation: none; height: 100%; }
 .prompt-shell .modal { width: 100% !important; max-width: none; max-height: 100vh; height: auto; border: 0; border-radius: 0; box-shadow: none; animation: none; background: var(--raised); }
 .prompt-shell .modal-head { display: none; }
-.prompt-shell .modal-body { padding-top: 14px; }
+.prompt-shell .modal-body { padding: 12px 12px 10px; }
+.prompt-shell .modal-foot { padding: 8px 12px; }
+.prompt-shell .grid-2 { grid-template-columns: 1fr 1fr; }
+.prompt-shell .grid-2 > .wide { grid-column: 1 / -1; }
+.prompt-shell .split-button > select { max-width: 116px; }
 .probe-card .from-host { color: var(--faint); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+
+/* Adding the browser extension */
+.by-hand > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+.setup-window { height: 100vh; box-sizing: border-box; padding: 14px; display: flex; flex-direction: column; gap: 12px; background: var(--raised); }
+.setup-window.done { align-items: center; justify-content: center; text-align: center; color: var(--accent); }
+.setup-window.done strong { font-size: 16px; color: var(--text); }
+.setup-window.done p { color: var(--muted); }
+.drag-card { flex: 1; display: flex; align-items: center; gap: 12px; padding: 0 16px; border: 2px dashed var(--accent-line); border-radius: var(--radius); background: var(--accent-soft); cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: element; }
+.drag-card:active { cursor: grabbing; }
+.drag-card span { flex: 1; display: flex; flex-direction: column; }
+.drag-card small, .drag-card > svg { color: var(--muted); }
+.setup-note { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--muted); }

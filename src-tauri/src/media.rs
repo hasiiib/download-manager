@@ -1,6 +1,6 @@
 //! Video and audio downloads through yt-dlp (optional, user-installable helper).
 
-use crate::{platform, state::AppState, util::{self, clean_text, hidden_command, unix_now}};
+use crate::{platform, staging, state::AppState, util::{self, clean_text, hidden_command, unix_now}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -44,6 +44,8 @@ pub struct MediaJob {
     pub total_bytes: u64,
     pub added_at: u64,
     pub completed_at: u64,
+    /// Private folder for the parts yt-dlp downloads and joins. Empty in jobs from older versions.
+    pub temp_dir: String,
 }
 
 pub struct MediaState {
@@ -621,13 +623,16 @@ pub async fn start_media_download(state: State<'_, AppState>, request: MediaRequ
     format_args(&request.format, true)?;
     let settings = state.settings_snapshot()?;
     let output_dir = media_output_dir(&settings, &request.format, request.download_dir);
+    // Without a temporary folder the parts stay on the drive the video is saved to.
+    let temp_dir = staging::create(&settings.temp_dir).unwrap_or_else(|| staging::new_path(&output_dir, true));
     let job = MediaJob {
         id: uuid::Uuid::new_v4().to_string(),
         title: if request.title.trim().is_empty() { request.source.clone() } else { clean_text(request.title.trim(), 250) },
         source: request.source, status: "downloading".into(), format: request.format,
         playlist: request.playlist, playlist_items: request.playlist_items,
         output_dir: output_dir.to_string_lossy().into_owned(), subtitles: request.subtitles,
-        cookies_browser: request.cookies_browser, added_at: unix_now(), ..Default::default()
+        cookies_browser: request.cookies_browser, added_at: unix_now(),
+        temp_dir: temp_dir.to_string_lossy().into_owned(), ..Default::default()
     };
     state.media.jobs.lock().map_err(|e| e.to_string())?.insert(job.id.clone(), job.clone());
     state.media.save();
@@ -669,12 +674,16 @@ fn run_yt_dlp(media: &Arc<MediaState>, settings: crate::settings::Settings, job:
             command.arg("--playlist-items").arg(job.playlist_items.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
         }
     } else {
-        command.args(["--no-playlist", "-o", "%(title).180B [%(id)s].%(ext)s"]);
+        command.args(["--no-playlist", "-o", "%(title).150B [%(id)s].%(ext)s"]);
     }
     command.args(["--progress-template", "download:DH_PROGRESS:%(progress._percent_str)s|%(progress.speed)s|%(progress.eta)s|%(info.id)s|%(info.playlist_index)s|%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(info.format_id)s|%(progress.status)s"]);
     command.args(["--print", "before_dl:DH_TITLE:%(title)s", "--print", "before_dl:DH_SIZE:%(id)s|%(filesize,filesize_approx)s", "--print", "after_move:DH_FILE:%(filepath)s"]);
     command.args(format_args(&job.format, ffmpeg.is_some())?);
     command.arg("-P").arg(&output_dir);
+    if !job.temp_dir.is_empty() {
+        std::fs::create_dir_all(&job.temp_dir).map_err(|error| format!("Could not create {}: {error}", job.temp_dir))?;
+        command.arg("-P").arg(format!("temp:{}", job.temp_dir));
+    }
     command.arg("--").arg(&job.source);
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|error| format!("yt-dlp could not start: {error}"))?;
@@ -779,7 +788,10 @@ fn run_yt_dlp(media: &Arc<MediaState>, settings: crate::settings::Settings, job:
                 (_, Err(error)) => { entry.status = "error".into(); entry.error = Some(format!("Lost track of yt-dlp: {error}")); }
             }
         });
-        if let Some(job) = finished { if let Ok(mut list) = media.finished.lock() { list.push(job); } }
+        if let Some(job) = finished {
+            staging::discard(&job.temp_dir);
+            if let Ok(mut list) = media.finished.lock() { list.push(job); }
+        }
         media.save();
         if let Ok(mut controls) = media.controls.lock() { controls.remove(&id); }
         media.dirty.store(true, Ordering::Release);
@@ -846,6 +858,7 @@ pub async fn remove_media_jobs(state: State<'_, AppState>, ids: Vec<String>, del
     for id in &ids {
         if let Some(job) = jobs.get(id) {
             if delete_files { remove_job_files(job)?; }
+            staging::discard(&job.temp_dir);
             jobs.remove(id);
             removed += 1;
         }

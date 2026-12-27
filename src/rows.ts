@@ -100,7 +100,7 @@ export function matchesView(row: Row, view: View, membership: Map<string, string
 }
 
 const STATUS_ORDER: Record<string, number> = {
-  active: 0, downloading: 0, recovering: 1, waiting: 2, paused: 3, interrupted: 4, error: 5, removed: 6, cancelled: 6, complete: 7,
+  active: 0, downloading: 0, moving: 0, recovering: 1, waiting: 2, paused: 3, interrupted: 4, error: 5, removed: 6, cancelled: 6, complete: 7,
 };
 
 export function compareRows(a: Row, b: Row, key: SortKey): number {

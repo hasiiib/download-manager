@@ -10,3 +10,4 @@ release/
 .DS_Store
 browser-extension/chromium/
 browser-extension/firefox/
+browser-extension/signed/

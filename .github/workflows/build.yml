@@ -1,7 +1,7 @@
 name: Build Namao
 
 # Manual only. Run it from the Actions tab.
-# Linux and macOS build on our own runners, Windows on a GitHub-hosted one.
+# Every job uses a GitHub-hosted runner.
 on:
   workflow_dispatch:
     inputs:
@@ -14,11 +14,33 @@ permissions:
   contents: write
 
 jobs:
-  # Runs in an Ubuntu 22.04 container, so the runner only needs Docker and the
-  # .deb also installs on older distributions.
+  # Mozilla signs the Firefox add-on so that Firefox keeps it. Needs the
+  # AMO_JWT_ISSUER and AMO_JWT_SECRET secrets; without them this is skipped.
+  firefox:
+    name: Firefox add-on
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Sign the add-on
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: mkdir -p browser-extension/signed && npm run sign-extension
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firefox-addon
+          if-no-files-found: ignore
+          path: browser-extension/signed/*.xpi
+
+  # Runs in an Ubuntu 22.04 container, so the .deb also installs on
+  # older distributions.
   linux:
     name: Linux
-    runs-on: [self-hosted, Linux, X64]
+    needs: firefox
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
       image: ubuntu:22.04
@@ -26,10 +48,6 @@ jobs:
         CARGO_HOME: /root/.cargo
         RUSTUP_HOME: /root/.rustup
         DEBIAN_FRONTEND: noninteractive
-      volumes:
-        - namao-apt:/var/cache/apt/archives
-        - namao-cargo:/root/.cargo
-        - namao-rustup:/root/.rustup
     defaults:
       run:
         shell: bash
@@ -50,6 +68,11 @@ jobs:
         with: { node-version: "22" }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      # Absent when the add-on wasn't signed; the build then goes on without it.
+      - uses: actions/download-artifact@v4
+        with: { pattern: firefox-addon, path: browser-extension/signed, merge-multiple: true }
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
@@ -65,9 +88,6 @@ jobs:
           name: namao-Linux
           if-no-files-found: error
           path: installer/Namao-Linux.deb
-      - name: Free disk space
-        if: always()
-        run: rm -rf src-tauri/target node_modules installer
 
   build:
     needs: linux
@@ -76,7 +96,7 @@ jobs:
       matrix:
         include:
           - name: macOS (Apple silicon and Intel)
-            os: [self-hosted, macOS, ARM64]
+            os: macos-latest
             args: --target universal-apple-darwin
             bundle: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
             installer: Namao-macOS.dmg
@@ -91,26 +111,21 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - name: Check Xcode command line tools
-        if: runner.os == 'macOS'
-        run: |
-          if ! xcrun --show-sdk-path; then
-            echo "::error::Run 'xcode-select --install' on the Mac, then run this workflow again."
-            exit 1
-          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.rust-targets }}" }
       - uses: swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with: { workspaces: src-tauri }
       - name: Cache download engine
         uses: actions/cache@v4
         with:
           path: .engine-cache
           key: engine-${{ runner.os }}-${{ hashFiles('scripts/prepare-engine.mjs') }}
+      # Absent when the add-on wasn't signed; the build then goes on without it.
+      - uses: actions/download-artifact@v4
+        with: { pattern: firefox-addon, path: browser-extension/signed, merge-multiple: true }
       - run: npm ci --no-audit --no-fund
       - name: Prepare the download engine
         run: npm run engine
@@ -125,15 +140,12 @@ jobs:
           name: namao-${{ runner.os }}
           if-no-files-found: error
           path: installer/${{ matrix.installer }}
-      - name: Free disk space
-        if: always() && runner.environment == 'self-hosted'
-        run: rm -rf src-tauri/target node_modules installer
 
   release:
     name: Release
     if: inputs.release
     needs: [linux, build]
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     container: ubuntu:24.04
     defaults:
       run:
@@ -151,7 +163,7 @@ jobs:
           exit 1
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: installers, merge-multiple: true }
+        with: { pattern: namao-*, path: installers, merge-multiple: true }
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

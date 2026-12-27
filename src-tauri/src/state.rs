@@ -12,7 +12,7 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
@@ -28,6 +28,10 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub settings: Mutex<Settings>,
     pub downloads: Mutex<BTreeMap<String, Download>>,
+    /// Finished downloads being moved out of the temporary folder right now.
+    pub moving: Mutex<BTreeSet<String>>,
+    /// Moves that ended since the last engine sync.
+    pub moved: Mutex<Vec<Download>>,
     pub queues: Mutex<Vec<Queue>>,
     pub media: Arc<MediaState>,
     pub feeds: Mutex<BTreeMap<String, FeedSubscription>>,
@@ -123,6 +127,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> { st
 pub async fn apply_settings(state: &AppState, settings: Settings) -> Result<(), String> {
     settings.validate()?;
     std::fs::create_dir_all(&settings.download_dir).map_err(|error| format!("Cannot use download folder: {error}"))?;
+    if !settings.temp_dir.is_empty() && settings.temp_dir != state.settings_snapshot()?.temp_dir { crate::staging::check(&settings.temp_dir)?; }
     let options: serde_json::Map<String, serde_json::Value> = settings.aria2_global_options().into_iter()
         .map(|(key, value)| (key.to_string(), json!(value))).collect();
     state.engine.rpc("changeGlobalOption", vec![serde_json::Value::Object(options)]).await?;

@@ -26,7 +26,7 @@ import { ExtensionDialog } from "./dialogs/ExtensionDialog";
 import { SchedulerDialog } from "./dialogs/SchedulerDialog";
 import { SettingsDialog, type SettingsTab, type Theme } from "./dialogs/SettingsDialog";
 import { DeleteDialog, FeedsDialog, TorrentFilesDialog } from "./dialogs/SmallDialogs";
-import { bytes, extractLinks, isVideoPage, looksLikeDownloadLink, percent, speed } from "./format";
+import { bytes, extractLinks, isFileLink, isVideoPage, looksLikeDownloadLink, percent, speed } from "./format";
 import { canPause, canResume, canStop, compareRows, fileRow, matchesView, mediaRow, type Row, type SortKey, type View } from "./rows";
 import { Empty, Prompt } from "./ui";
 
@@ -139,6 +139,9 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const [clipOffer, setClipOffer] = useState<string | null>(null);
+  /** The add box is open, so a copied link is probably about to be pasted there. */
+  const addingRef = useRef(false);
+  addingRef.current = dialog?.kind === "add" || dialog?.kind === "batch";
   const [dropActive, setDropActive] = useState(false);
   const [external, setExternal] = useState<ExternalRequest[]>([]);
   const [loadError, setLoadError] = useState("");
@@ -395,19 +398,27 @@ export default function App() {
     let stopped = false;
     const check = async () => {
       let text = "";
-      try { text = (await readText())?.trim() ?? ""; } catch { return; }
+      try { text = (await readText())?.trim() ?? ""; }
+      // Nothing copied yet, or a picture: the next link is new.
+      catch { if (!stopped) last ??= ""; return; }
       if (stopped) return;
       if (last === null) { last = text; return; }
       if (text === last) return;
       last = text;
       if (!looksLikeDownloadLink(text) && !isVideoPage(text)) return;
       if (sourcesRef.current.has(text)) return;
-      setClipOffer(text);
+      // The "new download" window asks about it above all other windows. With
+      // asking turned off files start right away, and anything less certain,
+      // like a video page, is only offered inside the main window.
+      const direct = settings.confirmBrowserDownloads || isFileLink(text, settings.categoryExtensions);
+      if (!direct || addingRef.current) { setClipOffer(text); return; }
+      setClipOffer(null);
+      api.submitLinks([text]).catch(() => setClipOffer(text));
     };
     void check();
     const timer = window.setInterval(check, 1500);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [settings?.clipboardMonitor]);
+  }, [settings?.clipboardMonitor, settings?.confirmBrowserDownloads, settings?.categoryExtensions]);
 
   // ---------------------------------------------------------------- rows
   const allRows = useMemo(() => [...downloads.map(fileRow), ...media.map(mediaRow)], [downloads, media]);

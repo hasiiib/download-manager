@@ -3,6 +3,7 @@ import React, { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App, { applyTheme } from "./App";
 import { DropBox } from "./DropBox";
+import { ExtensionSetup } from "./ExtensionSetup";
 import { PromptWindow } from "./PromptWindow";
 import "./style.css";
 
@@ -29,7 +30,7 @@ class Recover extends Component<{ children: ReactNode }, { error: Error | null }
 }
 
 const label = getCurrentWindow().label;
-const root = label === "drop" ? <DropBox /> : label === "catch" ? <PromptWindow /> : <App />;
+const root = label === "drop" ? <DropBox /> : label === "catch" ? <PromptWindow /> : label === "setup" ? <ExtensionSetup /> : <App />;
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode><Recover>{root}</Recover></React.StrictMode>,

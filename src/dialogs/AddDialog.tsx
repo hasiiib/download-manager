@@ -218,6 +218,11 @@ export function AddDialog({ initial, settings, categories, queues, onClose, onAd
     </div>
   ) : probing && !site ? (
     <div className="probe-card loading"><Loader2 className="spin" size={18} /><div><strong>Checking the link…</strong><span>{hostOf(trimmed)}</span></div></div>
+  ) : probe?.error && initial?.fromBrowser ? (
+    <div className="probe-card">
+      <FileIcon category={effectiveCategory} size={22} />
+      <div><strong className="truncate" title={trimmed}>{fileName || trimmed.split(/[?#]/)[0].split("/").pop() || trimmed}</strong><span>{hostOf(trimmed)}</span></div>
+    </div>
   ) : null;
 
   // From the browser the address is known, so it moves into More options.
