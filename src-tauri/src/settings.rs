@@ -41,6 +41,9 @@ pub struct Settings {
     #[serde(default)]
     pub seed_ratio: f32,
     pub download_dir: String,
+    /// Where unfinished downloads are kept. Empty = next to the finished file.
+    #[serde(default)]
+    pub temp_dir: String,
     #[serde(default = "default_category_extensions")]
     pub category_extensions: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -136,6 +139,7 @@ impl Settings {
             seed_minutes: 0,
             seed_ratio: 0.0,
             download_dir: download_dir.to_string_lossy().into_owned(),
+            temp_dir: String::new(),
             category_extensions: default_category_extensions(),
             category_directories: BTreeMap::new(),
             organize_by_category: true,
@@ -170,6 +174,7 @@ impl Settings {
             self.speed_limiter_enabled = Some(self.speed_limit_kib > 0);
             if self.speed_limit_kib == 0 { self.speed_limit_kib = 1024; }
         }
+        self.temp_dir = self.temp_dir.trim().to_string();
         if self.proxy.mode.is_empty() { self.proxy.mode = "none".into(); }
         // Older versions called this category "Audio".
         if let Some(audio) = self.category_extensions.remove("Audio") {
@@ -198,6 +203,9 @@ impl Settings {
         if self.speed_limit_kib > 10_485_760 { return Err("Speed limit must be no more than 10 GiB/s".into()); }
         if !(0.0..=100.0).contains(&self.seed_ratio) || !self.seed_ratio.is_finite() { return Err("Seed ratio must be 0–100".into()); }
         if self.download_dir.trim().is_empty() { return Err("Download folder cannot be empty".into()); }
+        if !self.temp_dir.is_empty() && (self.temp_dir.len() > 4096 || !Path::new(&self.temp_dir).is_absolute()) {
+            return Err("The temporary folder must be a full path, like D:\\Temp".into());
+        }
         if self.category_extensions.len() > 30 || self.category_directories.len() > 30 { return Err("Too many download categories".into()); }
         for (category, extensions) in &self.category_extensions {
             if !valid_category_name(category) { return Err(format!("Invalid category name: {category}")); }

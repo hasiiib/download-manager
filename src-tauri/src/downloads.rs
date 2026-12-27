@@ -3,6 +3,7 @@
 use crate::{
     platform,
     settings::{aria2_server_connections, Settings},
+    staging,
     state::AppState,
     util::{self, clean_text, file_name_from_source, sanitize_file_name, unix_now},
 };
@@ -16,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -76,6 +77,16 @@ pub struct Download {
     pub queue_position: Option<u32>,
     #[serde(default)]
     pub options: DownloadOptions,
+    /// Private folder that holds this download until it finishes. Empty when
+    /// it is written straight to `output_dir`.
+    #[serde(default)]
+    pub temp_dir: String,
+    /// Everything arrived, but it couldn't be moved to `output_dir`.
+    #[serde(default)]
+    pub move_failed: bool,
+    /// Torrent metadata files saved next to the download, deleted with it done.
+    #[serde(default)]
+    pub leftovers: Vec<String>,
 }
 
 pub const LIVE_STATES: [&str; 4] = ["active", "waiting", "paused", "recovering"];
@@ -224,7 +235,7 @@ fn gid_from(value: &Value) -> Result<String, String> {
         .ok_or_else(|| "The engine returned an unexpected download id".into())
 }
 
-async fn submit(state: &AppState, payload: Payload, source: String, display_name: String, mut options: DownloadOptions, resume: bool) -> Result<Download, String> {
+async fn submit(state: &AppState, payload: Payload, source: String, display_name: String, mut options: DownloadOptions, resume: Option<String>) -> Result<Download, String> {
     validate_options(&options)?;
     options.file_name = options.file_name.trim().to_string();
     let settings = state.settings_snapshot()?;
@@ -233,13 +244,35 @@ async fn submit(state: &AppState, payload: Payload, source: String, display_name
         || util::extension_of(source.split(['?', '#']).next().unwrap_or(&source)).as_deref() == Some("torrent");
     let (destination, category) = destination_for(&settings, &name_hint, &options);
     fs::create_dir_all(&destination).map_err(|error| format!("Could not create folder {}: {error}", destination.display()))?;
-    let aria_options = aria2_options(&settings, &source, &options, &destination, torrent, resume);
-    let result = match payload {
-        Payload::Uris(uris) => state.engine.rpc("addUri", vec![json!(uris), aria_options]).await?,
-        Payload::Torrent(bytes) => state.engine.rpc("addTorrent", vec![json!(base64::engine::general_purpose::STANDARD.encode(bytes)), json!([]), aria_options]).await?,
-        Payload::Metalink(bytes) => state.engine.rpc("addMetalink", vec![json!(base64::engine::general_purpose::STANDARD.encode(bytes)), aria_options]).await?,
+    // Metalink files can hold several downloads that aren't all tracked, so they are never staged.
+    let temp_dir = match &resume {
+        Some(previous) => previous.clone(),
+        None if matches!(payload, Payload::Metalink(_)) => String::new(),
+        None => staging::create(&settings.temp_dir).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
     };
-    let gid = gid_from(&result)?;
+    let folder = if temp_dir.is_empty() { destination.clone() } else { PathBuf::from(&temp_dir) };
+    fs::create_dir_all(&folder).map_err(|error| format!("Could not create folder {}: {error}", folder.display()))?;
+    let leftovers = match &payload {
+        // The engine keeps a copy of an added torrent, named after its hash.
+        Payload::Torrent(bytes) | Payload::Metalink(bytes) if temp_dir.is_empty() => {
+            let hash: String = <sha1::Sha1 as sha2::Digest>::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+            ["torrent", "meta4", "metalink"].map(|ext| folder.join(format!("{hash}.{ext}")).to_string_lossy().into_owned()).to_vec()
+        }
+        _ => Vec::new(),
+    };
+    let aria_options = aria2_options(&settings, &source, &options, &folder, torrent, resume.is_some());
+    let submitted = match payload {
+        Payload::Uris(uris) => state.engine.rpc("addUri", vec![json!(uris), aria_options]).await,
+        Payload::Torrent(bytes) => state.engine.rpc("addTorrent", vec![json!(base64::engine::general_purpose::STANDARD.encode(bytes)), json!([]), aria_options]).await,
+        Payload::Metalink(bytes) => state.engine.rpc("addMetalink", vec![json!(base64::engine::general_purpose::STANDARD.encode(bytes)), aria_options]).await,
+    };
+    let gid = match submitted.and_then(|result| gid_from(&result)) {
+        Ok(gid) => gid,
+        Err(error) => {
+            if resume.is_none() { staging::discard(&temp_dir); }
+            return Err(error);
+        }
+    };
     let name = if !options.file_name.is_empty() { options.file_name.clone() }
         else if !display_name.is_empty() { display_name }
         else if source.starts_with("magnet:") { magnet_name(&source).unwrap_or_else(|| "Magnet link".into()) }
@@ -248,7 +281,7 @@ async fn submit(state: &AppState, payload: Payload, source: String, display_name
         gid, source, is_torrent: torrent, name,
         status: if options.start_paused { "paused" } else { "waiting" }.into(),
         output_dir: destination.to_string_lossy().into_owned(),
-        added_at: unix_now(), category, options,
+        added_at: unix_now(), category, options, temp_dir, leftovers,
         ..Default::default()
     };
     {
@@ -276,10 +309,10 @@ fn magnet_name(source: &str) -> Option<String> {
 }
 
 pub async fn enqueue(state: &AppState, source: String, options: DownloadOptions) -> Result<Download, String> {
-    enqueue_inner(state, source, options, false).await
+    enqueue_inner(state, source, options, None).await
 }
 
-async fn enqueue_inner(state: &AppState, source: String, options: DownloadOptions, resume: bool) -> Result<Download, String> {
+async fn enqueue_inner(state: &AppState, source: String, options: DownloadOptions, resume: Option<String>) -> Result<Download, String> {
     let input = source.trim().to_string();
     validate_source(&input)?;
     if input.contains("://") && !input.starts_with("file://") || input.starts_with("magnet:") {
@@ -320,7 +353,7 @@ pub async fn add_metadata_bytes(state: State<'_, AppState>, file_name: String, d
         _ => return Err("Only .torrent and .metalink files can be dropped".into()),
     };
     let stem = Path::new(&name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("Torrent").to_string();
-    submit(&state, payload, name, stem, options.unwrap_or_default(), false).await
+    submit(&state, payload, name, stem, options.unwrap_or_default(), None).await
 }
 
 #[derive(Serialize)]
@@ -429,7 +462,7 @@ pub async fn probe_url(state: State<'_, AppState>, url: String, options: Option<
         // A different link that saves to the same file counts as well.
         let target = directory.join(&probe.file_name);
         probe.duplicate = state.downloads.lock().ok()
-            .and_then(|entries| entries.values().find(|item| primary_path(item).is_some_and(|path| path == target)).cloned());
+            .and_then(|entries| entries.values().find(|item| final_path(item).is_some_and(|path| path == target)).cloned());
     }
     probe.directory = directory.to_string_lossy().into_owned();
     Ok(probe)
@@ -488,8 +521,8 @@ fn extension_for_mime(mime: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 // Live synchronisation with aria2 (3 RPCs per tick instead of one per row).
 
-const SYNC_KEYS: [&str; 13] = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "uploadSpeed",
-    "connections", "files", "bittorrent", "errorMessage", "followedBy", "following", "dir"];
+const SYNC_KEYS: [&str; 14] = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "uploadSpeed",
+    "connections", "files", "bittorrent", "errorMessage", "followedBy", "following", "dir", "infoHash"];
 
 #[derive(Default)]
 pub struct SyncOutcome {
@@ -532,7 +565,8 @@ pub fn apply_status(item: &mut Download, status: &Value) {
             item.files = paths;
         }
     }
-    if let Some(dir) = status.get("dir").and_then(Value::as_str).filter(|dir| !dir.is_empty()) {
+    // A download in a private folder keeps showing where it will end up.
+    if let Some(dir) = status.get("dir").and_then(Value::as_str).filter(|dir| !dir.is_empty() && item.temp_dir.is_empty()) {
         item.output_dir = dir.to_string();
     }
     if item.status == "error" {
@@ -550,10 +584,14 @@ pub fn requires_immediate_save(old: &Download, new: &Download) -> bool {
 }
 
 fn child_from(parent: &Download, gid: &str) -> Download {
+    let mut leftovers = parent.leftovers.clone();
+    // The .torrent file that was downloaded to start this one.
+    leftovers.extend(parent.files.iter().filter(|path| is_metadata_file(Path::new(path))).cloned());
     Download {
         gid: gid.to_string(), source: parent.source.clone(), is_torrent: true, name: parent.name.clone(),
         status: "waiting".into(), output_dir: parent.output_dir.clone(), added_at: parent.added_at,
-        category: parent.category.clone(), options: parent.options.clone(), ..Default::default()
+        category: parent.category.clone(), options: parent.options.clone(),
+        temp_dir: parent.temp_dir.clone(), leftovers, ..Default::default()
     }
 }
 
@@ -640,6 +678,10 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
         let Some(parent) = entries.get(&parent_gid).cloned() else { continue };
         let mut child = child_from(&parent, &gid);
         apply_status(&mut child, &status);
+        // The engine saves a magnet link's metadata under its hash.
+        if let Some(hash) = status.get("infoHash").and_then(Value::as_str).filter(|_| child.source.starts_with("magnet:") && child.temp_dir.is_empty()) {
+            child.leftovers.push(Path::new(&child.output_dir).join(format!("{hash}.torrent")).to_string_lossy().into_owned());
+        }
         child.queue_position = position;
         entries.insert(gid, child);
         remove_parents.push(parent_gid);
@@ -670,6 +712,8 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
                 if status.get("followedBy").and_then(Value::as_array).is_some_and(|list| !list.is_empty()) && next.status == "complete" {
                     let has_child = status["followedBy"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|child| entries.contains_key(child));
                     if has_child { remove_parents.push(gid.clone()); }
+                    // Its follow-up isn't known yet; look again on the next tick.
+                    else if !next.temp_dir.is_empty() { continue; }
                 }
             }
         } else {
@@ -677,7 +721,11 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
         }
         if next.status == "complete" && old.status != "complete" {
             next.completed_at = now;
-            if !remove_parents.contains(&gid) { outcome.finished.push(next.clone()); }
+            if !remove_parents.contains(&gid) {
+                // Finished in its private folder: it is done once it has been moved.
+                if !next.temp_dir.is_empty() { next.status = "moving".into(); }
+                else { remove_leftovers(&next); outcome.finished.push(next.clone()); }
+            }
         }
         if next.status == "error" && old.status != "error" { outcome.failed.push(next.clone()); }
         if next != old {
@@ -689,6 +737,12 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
     for parent in remove_parents {
         if entries.remove(&parent).is_some() { changed = true; urgent = true; }
     }
+    for item in std::mem::take(&mut *state.moved.lock().map_err(|e| e.to_string())?) {
+        if item.move_failed { outcome.failed.push(item); } else { outcome.finished.push(item); }
+        changed = true;
+    }
+    // Also picks up moves that were cut off when Namao closed.
+    for item in entries.values().filter(|item| item.status == "moving") { start_move(state, item); }
     if changed {
         if let Ok(mut last) = state.last_history_save.lock() {
             if urgent || last.elapsed() >= Duration::from_secs(10) {
@@ -701,6 +755,72 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
     }
     outcome.changed = changed;
     Ok(outcome)
+}
+
+fn start_move(state: &AppState, item: &Download) {
+    if !state.moving.lock().is_ok_and(|mut moving| moving.insert(item.gid.clone())) { return; }
+    let overwrite = match item.options.duplicate.as_str() {
+        "" => state.settings_snapshot().is_ok_and(|settings| settings.duplicate_action == "overwrite"),
+        choice => choice == "overwrite",
+    };
+    let (app, item) = (state.app.clone(), item.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = staging::move_into(&item.files, Path::new(&item.temp_dir), Path::new(&item.output_dir), overwrite);
+        if let Some(state) = app.try_state::<AppState>() { finish_move(&state, &item.gid, result); }
+    });
+}
+
+fn finish_move(state: &AppState, gid: &str, result: Result<Vec<String>, String>) {
+    if let Ok(mut entries) = state.downloads.lock() {
+        let mut emptied = None;
+        if let Some(item) = entries.get_mut(gid) {
+            emptied = apply_move(item, result);
+            if let Ok(mut moved) = state.moved.lock() { moved.push(item.clone()); }
+        }
+        if let Some(folder) = emptied { discard_unshared(&entries, &folder); }
+        if let Err(error) = util::save_json(&state.history_path(), &*entries) { eprintln!("History save failed: {error}"); }
+    }
+    if let Ok(mut moving) = state.moving.lock() { moving.remove(gid); }
+    state.notify_downloads_changed();
+}
+
+/// Record how a move ended. Returns the private folder when it is no longer needed.
+fn apply_move(item: &mut Download, result: Result<Vec<String>, String>) -> Option<String> {
+    match result {
+        Ok(files) => {
+            item.status = "complete".into();
+            item.path = files[0].clone();
+            // The name changes when a file with the same name was there already.
+            if !item.is_torrent {
+                if let Some(name) = Path::new(&item.path).file_name() { item.name = name.to_string_lossy().into_owned(); }
+            } else if files.len() > 1 {
+                if let Some(root) = Path::new(&item.path).strip_prefix(&item.output_dir).ok().and_then(|path| path.components().next()) {
+                    item.name = root.as_os_str().to_string_lossy().into_owned();
+                }
+            }
+            item.files = files;
+            item.completed_at = unix_now();
+            Some(std::mem::take(&mut item.temp_dir))
+        }
+        Err(error) => {
+            item.status = "error".into();
+            item.error = Some(clean_text(&error, 500));
+            item.move_failed = true;
+            None
+        }
+    }
+}
+
+/// Delete a private folder unless another download (from the same metalink) still uses it.
+fn discard_unshared(entries: &BTreeMap<String, Download>, folder: &str) {
+    if !entries.values().any(|item| item.temp_dir == folder) { staging::discard(folder); }
+}
+
+/// Delete the metadata files that a torrent or magnet link left next to it.
+fn remove_leftovers(item: &Download) {
+    for path in item.leftovers.iter().map(Path::new) {
+        if is_metadata_file(path) && !item.files.iter().any(|file| Path::new(file) == path) { let _ = fs::remove_file(path); }
+    }
 }
 
 #[tauri::command]
@@ -798,7 +918,7 @@ pub async fn control_all(state: &AppState, action: &str) -> Result<usize, String
 /// The server refused or dropped connections, which servers that limit how
 /// many connections one computer may open tend to do.
 pub fn refused_for_connections(item: &Download) -> bool {
-    !item.is_torrent && item.error.as_deref().is_some_and(|error| {
+    !item.is_torrent && !item.move_failed && item.error.as_deref().is_some_and(|error| {
         let error = error.to_ascii_lowercase();
         ["429", "503", "too many", "failed to receive data", "reset by peer", "connection refused", "eof"]
             .iter().any(|sign| error.contains(sign))
@@ -829,6 +949,15 @@ async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Down
     let original = state.downloads.lock().map_err(|e| e.to_string())?.get(gid).cloned().ok_or("Unknown download")?;
     let allowed = matches!(original.status.as_str(), "error" | "removed" | "interrupted") || (allow_complete && original.status == "complete");
     if !allowed { return Err("Only stopped, failed or finished downloads can be restarted".into()); }
+    if original.move_failed {
+        // Everything is here already; only the move has to be done again.
+        let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
+        let item = entries.get_mut(gid).ok_or("Unknown download")?;
+        item.status = "moving".into();
+        item.move_failed = false;
+        item.error = None;
+        return Ok(item.clone());
+    }
     // Never start a duplicate while aria2 still owns the original transfer.
     match state.engine.rpc("tellStatus", vec![json!(gid), json!(["status"])]).await {
         Ok(status) => match status.get("status").and_then(Value::as_str) {
@@ -843,10 +972,13 @@ async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Down
     if options.directory.is_empty() && !original.output_dir.is_empty() { options.directory = original.output_dir.clone(); }
     if original.is_torrent && original.options.file_name.is_empty() { options.file_name.clear(); }
     // A failed or stopped download carries on from its partial file; a finished one starts over.
-    let resume = original.status != "complete";
+    let resume = (original.status != "complete").then(|| original.temp_dir.clone());
     let replacement = enqueue_inner(state, original.source.clone(), options, resume).await?;
     let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
     entries.remove(gid);
+    if let Some(entry) = entries.get_mut(&replacement.gid) {
+        for path in original.leftovers { if !entry.leftovers.contains(&path) { entry.leftovers.push(path); } }
+    }
     let _ = util::save_json(&state.history_path(), &*entries);
     Ok(replacement)
 }
@@ -1053,6 +1185,13 @@ pub fn primary_path(item: &Download) -> Option<PathBuf> {
     item.files.first().map(PathBuf::from)
 }
 
+/// Where a download's file is, or will be once it is out of its private folder.
+fn final_path(item: &Download) -> Option<PathBuf> {
+    let path = primary_path(item)?;
+    if item.temp_dir.is_empty() { return Some(path); }
+    path.strip_prefix(&item.temp_dir).ok().map(|relative| Path::new(&item.output_dir).join(relative))
+}
+
 #[tauri::command]
 pub async fn open_download(state: State<'_, AppState>, gid: String) -> Result<(), String> {
     let item = ensure_known(&state, &gid)?;
@@ -1082,7 +1221,8 @@ pub async fn open_path_in_folder(path: String) -> Result<(), String> {
 pub fn remove_download_files(item: &Download) -> Result<usize, String> {
     let mut paths: Vec<String> = item.files.clone();
     if !item.path.trim().is_empty() && !paths.contains(&item.path) { paths.push(item.path.clone()); }
-    let control: Vec<String> = paths.iter().map(|path| format!("{path}.aria2")).collect();
+    let mut control: Vec<String> = paths.iter().map(|path| format!("{path}.aria2")).collect();
+    control.extend(torrent_control_file(item));
     paths.extend(control);
     let mut deleted = 0;
     for raw in paths {
@@ -1104,6 +1244,20 @@ pub fn remove_download_files(item: &Download) -> Result<usize, String> {
     Ok(deleted)
 }
 
+/// Progress file of a multi-file torrent; it sits next to the torrent's folder.
+fn torrent_control_file(item: &Download) -> Option<String> {
+    (item.is_torrent && item.files.len() > 1 && !item.output_dir.is_empty() && !item.name.is_empty())
+        .then(|| Path::new(&item.output_dir).join(format!("{}.aria2", item.name)).to_string_lossy().into_owned())
+}
+
+/// The engine keeps a progress file next to a partial download and deletes it
+/// at the end. Without one, the file there is a finished one and not ours to touch.
+fn has_partial_data(item: &Download) -> bool {
+    item.status != "complete" && item.temp_dir.is_empty() && (
+        (!item.path.is_empty() && Path::new(&format!("{}.aria2", item.path)).is_file())
+        || torrent_control_file(item).is_some_and(|path| Path::new(&path).is_file()))
+}
+
 fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
     let mut empty = true;
     for entry in fs::read_dir(dir)? {
@@ -1118,16 +1272,21 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
 pub fn forget_entries(entries: &mut BTreeMap<String, Download>, gids: &[String], path: &Path, delete_files: bool) -> Result<usize, String> {
     let mut next = entries.clone();
     let mut removed = 0;
+    let mut folders = Vec::new();
     for gid in gids {
         let Some(item) = next.get(gid) else { continue };
+        if item.status == "moving" { return Err(format!("\"{}\" is being moved to its folder. Try again in a moment.", item.name)); }
         if matches!(item.status.as_str(), "active" | "waiting" | "paused" | "recovering") {
             return Err(format!("Stop \"{}\" before removing it", item.name));
         }
-        if delete_files { remove_download_files(item)?; }
-        next.remove(gid);
+        // Half a file is of no use once its download is gone from the list.
+        if delete_files || has_partial_data(item) { remove_download_files(item)?; }
+        if item.status != "complete" { remove_leftovers(item); }
+        if let Some(item) = next.remove(gid) { folders.push(item.temp_dir); }
         removed += 1;
     }
     util::save_json(path, &next)?;
+    for folder in folders { discard_unshared(&next, &folder); }
     *entries = next;
     Ok(removed)
 }
@@ -1371,6 +1530,35 @@ mod tests {
         assert!(forget_entries(&mut entries, &["live".into()], &path, false).is_err());
         assert_eq!(forget_entries(&mut entries, &["done".into()], &path, false).unwrap(), 1);
         assert!(!entries.contains_key("done"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn staged_downloads_show_their_destination_and_finish_there() {
+        let mut download = Download { temp_dir: "/tmp/t/namao-1".into(), output_dir: "/home/me/Downloads".into(), ..item("a", "active") };
+        apply_status(&mut download, &json!({"status": "active", "dir": "/tmp/t/namao-1", "files": [{"path": "/tmp/t/namao-1/a.zip", "selected": "true"}]}));
+        assert_eq!(download.output_dir, "/home/me/Downloads");
+        assert_eq!(final_path(&download), Some(PathBuf::from("/home/me/Downloads/a.zip")));
+        assert_eq!(apply_move(&mut download, Err("No space for eof.zip 503".into())), None);
+        assert!(download.move_failed && !refused_for_connections(&download));
+        download.move_failed = false;
+        assert_eq!(apply_move(&mut download, Ok(vec!["/home/me/Downloads/a.1.zip".into()])).as_deref(), Some("/tmp/t/namao-1"));
+        assert_eq!((download.status.as_str(), download.name.as_str(), download.temp_dir.as_str()), ("complete", "a.1.zip", ""));
+    }
+
+    #[test]
+    fn unfinished_downloads_leave_nothing_behind() {
+        let folder = std::env::temp_dir().join(format!("namao-partial-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        let text = |name: &str| folder.join(name).to_string_lossy().into_owned();
+        for name in ["part.zip", "part.zip.aria2", "mine.zip", "abc.torrent"] { fs::write(folder.join(name), "x").unwrap(); }
+        let partial = Download { path: text("part.zip"), files: vec![text("part.zip")], leftovers: vec![text("abc.torrent")], ..item("p", "removed") };
+        // Failed before it wrote anything, and a finished file has the same name.
+        let failed = Download { path: text("mine.zip"), files: vec![text("mine.zip")], ..item("f", "error") };
+        let mut entries = BTreeMap::from([("p".to_string(), partial), ("f".to_string(), failed)]);
+        forget_entries(&mut entries, &["p".into(), "f".into()], &folder.join("list.json"), false).unwrap();
+        assert!(!folder.join("part.zip").exists() && !folder.join("part.zip.aria2").exists() && !folder.join("abc.torrent").exists());
+        assert!(folder.join("mine.zip").exists());
         fs::remove_dir_all(folder).unwrap();
     }
 

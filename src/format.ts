@@ -68,6 +68,7 @@ export const STATUS_LABEL: Record<string, string> = {
   removed: "Stopped",
   interrupted: "Interrupted",
   recovering: "Reconnecting",
+  moving: "Moving to folder",
   downloading: "Downloading",
   cancelled: "Stopped",
 };
@@ -91,7 +92,7 @@ export function isVideoPage(url: string): boolean {
 }
 
 export function isUnfinished(status: string): boolean {
-  return status === "active" || status === "waiting" || status === "paused" || status === "interrupted" || status === "recovering" || status === "downloading";
+  return status === "active" || status === "waiting" || status === "paused" || status === "interrupted" || status === "recovering" || status === "moving" || status === "downloading";
 }
 
 export function isFailed(status: string): boolean {
@@ -134,5 +135,26 @@ export function looksLikeDownloadLink(text: string): boolean {
   const value = text.trim();
   if (value.length > 4096 || /\s/.test(value)) return false;
   if (value.startsWith("magnet:?")) return true;
-  return /^(https?|ftp):\/\/[^/]+\/.+\.[a-z0-9]{2,5}(\?.*)?$/i.test(value);
+  const extension = linkExtension(value);
+  return /[a-z]/.test(extension) && !WEB_PAGES.has(extension);
+}
+
+const WEB_PAGES = new Set(["html", "htm", "xhtml", "shtml", "php", "asp", "aspx", "jsp", "cfm", "cgi"]);
+
+/** "https://a.org/b/setup.EXE?x=1" → "exe"; empty when the address doesn't end in a file name. */
+function linkExtension(link: string): string {
+  if (!/^(https?|ftp):\/\//i.test(link)) return "";
+  try { return /[^/]\.([a-z0-9]{2,8})$/i.exec(new URL(link).pathname)?.[1].toLowerCase() ?? ""; } catch { return ""; }
+}
+
+/** Often copied to read or share, so these never start by themselves. */
+const NOT_STARTED = new Set(["md", "ts", "sh", "txt", "csv", "tex", "ps", "key", "bat", "cmd", "ps1"]);
+
+/** A copied link that is certainly a file to download: a magnet link or one of the known file types, except pictures. */
+export function isFileLink(text: string, types: Record<string, string[]>): boolean {
+  const value = text.trim();
+  if (value.startsWith("magnet:?")) return true;
+  const extension = linkExtension(value);
+  if (!extension || NOT_STARTED.has(extension)) return false;
+  return extension === "torrent" || Object.entries(types).some(([name, list]) => name !== "Images" && list.includes(extension));
 }

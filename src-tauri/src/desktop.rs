@@ -14,14 +14,17 @@ pub fn show_prompt_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(PROMPT_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
+        // Off and on again puts it above other floating windows too.
+        let _ = window.set_always_on_top(false);
         let _ = window.set_always_on_top(true);
         let _ = window.set_focus();
         return;
     }
     let built = WebviewWindowBuilder::new(app, PROMPT_LABEL, WebviewUrl::App("index.html".into()))
         .title("New download")
-        .inner_size(500.0, 236.0)
-        .resizable(false)
+        .inner_size(440.0, 150.0)
+        // GTK ignores later size changes, like opening More options, when this is off.
+        .resizable(cfg!(target_os = "linux"))
         .minimizable(false)
         .maximizable(false)
         .always_on_top(true)
@@ -30,6 +33,46 @@ pub fn show_prompt_window(app: &AppHandle) {
         .focused(true)
         .build();
     if let Err(error) = built { eprintln!("New download window unavailable: {error}"); }
+}
+
+/// The small window that floats over the browser while the extension is added.
+pub const SETUP_LABEL: &str = "setup";
+
+/// Show the extension helper in the bottom right corner, above the browser.
+pub fn show_setup_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(SETUP_LABEL) { let _ = window.close(); }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // The browser comes to the front first, and an earlier helper has closed.
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        let built = WebviewWindowBuilder::new(&app, SETUP_LABEL, WebviewUrl::App("index.html".into()))
+            .title("Add Namao to your browser")
+            .inner_size(380.0, 390.0)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .focused(false)
+            .disable_drag_drop_handler()
+            .build();
+        match built {
+            Ok(window) => place_bottom_right(&window),
+            Err(error) => eprintln!("Extension helper unavailable: {error}"),
+        }
+    });
+}
+
+fn place_bottom_right(window: &tauri::WebviewWindow) {
+    if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
+        let area = monitor.size();
+        let origin = monitor.position();
+        let margin = (24.0 * monitor.scale_factor()) as i32;
+        let _ = window.set_position(PhysicalPosition::new(
+            origin.x + area.width as i32 - size.width as i32 - margin,
+            origin.y + area.height as i32 - size.height as i32 - margin * 4,
+        ));
+    }
 }
 
 /// Show or close the small always-on-top box that accepts dropped links.
@@ -51,17 +94,7 @@ pub fn set_drop_target(app: &AppHandle, visible: bool) {
         .disable_drag_drop_handler()
         .build();
     match built {
-        Ok(window) => {
-            if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
-                let area = monitor.size();
-                let origin = monitor.position();
-                let margin = (24.0 * monitor.scale_factor()) as i32;
-                let _ = window.set_position(PhysicalPosition::new(
-                    origin.x + area.width as i32 - size.width as i32 - margin,
-                    origin.y + area.height as i32 - size.height as i32 - margin * 4,
-                ));
-            }
-        }
+        Ok(window) => place_bottom_right(&window),
         Err(error) => eprintln!("Drop box unavailable: {error}"),
     }
 }

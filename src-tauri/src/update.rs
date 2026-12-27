@@ -134,6 +134,25 @@ pub fn install_on_exit(state: &AppState) {
     }
 }
 
+/// Delete the installers of versions that are already running. Only the ones
+/// Namao fetched for an update, which are always checked against a checksum.
+pub fn remove_old_installers(state: &AppState) {
+    let gids: Vec<String> = state.downloads.lock().map(|entries| entries.values()
+        .filter(|item| item.status == "complete" && !item.options.checksum.is_empty() && is_old_installer(&item.source, env!("CARGO_PKG_VERSION")))
+        .map(|item| item.gid.clone()).collect()).unwrap_or_default();
+    if gids.is_empty() { return; }
+    if let Ok(mut entries) = state.downloads.lock() {
+        if let Err(error) = crate::downloads::forget_entries(&mut entries, &gids, &state.history_path(), true) { eprintln!("Old installer not deleted: {error}"); }
+    }
+    state.notify_downloads_changed();
+}
+
+fn is_old_installer(source: &str, current: &str) -> bool {
+    source.strip_prefix(&format!("https://github.com/{REPOSITORY}/releases/download/"))
+        .and_then(|rest| rest.split('/').next()).and_then(parse_version)
+        .is_some_and(|version| parse_version(current).is_some_and(|current| version <= current))
+}
+
 /// Start replacing this copy of Namao with `staged`. It runs once Namao has
 /// quit, and with `relaunch` opens the new version afterwards.
 fn launch_install(data_dir: &std::path::Path, staged: &std::path::Path, relaunch: bool) -> Result<(), String> {
@@ -278,6 +297,14 @@ mod tests {
         assert!(std::fs::read_to_string(&log).unwrap().contains("installed"));
         assert!(swap_script(1, &target, &staged, &log, true).contains("open '"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_installed_versions_are_cleaned_up() {
+        let link = |version: &str| format!("https://github.com/{REPOSITORY}/releases/download/{version}/Namao-Linux.deb");
+        assert!(is_old_installer(&link("v1.1.3"), "1.1.4") && is_old_installer(&link("v1.1.4"), "1.1.4"));
+        assert!(!is_old_installer(&link("v1.1.5"), "1.1.4"));
+        assert!(!is_old_installer("https://example.org/v1.0.0/Namao-Linux.deb", "1.1.4"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod media;
 mod platform;
 mod queues;
 mod settings;
+mod staging;
 mod state;
 mod tray;
 mod update;
@@ -61,7 +62,7 @@ fn build_state(app: &tauri::AppHandle) -> Result<AppState, String> {
     let engine = engine::Engine::spawn(&data_dir, &settings)?;
     Ok(AppState {
         app: app.clone(), engine, data_dir,
-        settings: Mutex::new(settings), downloads: Mutex::new(history), queues: Mutex::new(queues),
+        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues),
         media, feeds: Mutex::new(feeds),
         last_history_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
         pending_external: Mutex::new(Vec::new()),
@@ -196,6 +197,7 @@ fn spawn_background_tasks(app: &tauri::AppHandle) {
     let tool_app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(20)).await;
+        if let Some(state) = tool_app.try_state::<AppState>() { update::remove_old_installers(&state); }
         if let Some(state) = tool_app.try_state::<AppState>() { media::upgrade_legacy_yt_dlp(&state).await; }
     });
     let feed_app = app.clone();
@@ -208,24 +210,35 @@ fn spawn_background_tasks(app: &tauri::AppHandle) {
     });
 }
 
-fn handle_args(app: &tauri::AppHandle, args: Vec<String>) {
+/// Take links and torrent files from the command line. False when there were none.
+fn handle_args(app: &tauri::AppHandle, args: Vec<String>) -> bool {
     let requests = integration::requests_from_args(args);
+    let any = !requests.is_empty();
     if let Some(state) = app.try_state::<AppState>() {
         for request in requests { state.push_external(request); }
     }
+    any
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Wayland has no "always on top" and doesn't let an app place its windows,
+    // so the small windows would open behind the browser. Through XWayland they
+    // stay in front. Only this app is affected, not the programs it opens.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+        gtk::gdk::set_allowed_backends("x11,*");
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            state::show_main_window(app);
-            handle_args(app, argv.into_iter().skip(1).collect());
+            // A link opens its own small window, or just starts; the main window stays where it is.
+            if !handle_args(app, argv.into_iter().skip(1).collect()) { state::show_main_window(app); }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_drag::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])));
 
     builder
@@ -299,7 +312,7 @@ pub fn run() {
             grabber::grab_links,
             state::get_settings, state::save_settings, state::set_speed_limiter, state::check_engine,
             state::app_info, state::take_external_requests, state::take_prompt_requests,
-            extension::extension_status, extension::prepare_extension, extension::installed_browsers, extension::open_extensions_page,
+            extension::extension_status, extension::prepare_extension, extension::installed_browsers, extension::prepare_firefox_addon, extension::open_firefox_addon, extension::open_extensions_page, extension::start_extension_setup,
             update::check_for_update, update::prepare_update, update::apply_update,
             desktop::submit_links, desktop::show_main, desktop::set_drop_box,
         ])

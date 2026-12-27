@@ -168,6 +168,8 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   };
 
+  // Firefox keeps the version it was given; Chrome and others read the renewed folder.
+  const outdated = extension?.browser === "firefox" && Boolean(info && extension.version && extension.version !== info.version);
   const categories = Object.keys(draft.categoryExtensions);
 
   return (<>
@@ -192,11 +194,20 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
                   <button type="button" onClick={() => pickFolder(draft.downloadDir, (value) => set("downloadDir", value))}><FolderOpen size={15} />Browse</button>
                 </div>
               </Field>
+              <Field label="Temporary folder" hint={draft.tempDir
+                ? "Downloads stay here until they finish, then move to the download folder. Leftovers are deleted automatically."
+                : "Unfinished downloads are kept in the download folder. If drive C is filling up, choose a folder on another drive, and move the download folder there too."}>
+                <div className="input-with-button">
+                  <input value={draft.tempDir} onChange={(event) => set("tempDir", event.target.value)} placeholder="Same as the download folder" spellCheck={false} />
+                  {draft.tempDir && <button type="button" onClick={() => set("tempDir", "")}>Clear</button>}
+                  <button type="button" onClick={() => pickFolder(draft.tempDir, (value) => set("tempDir", value))}><FolderOpen size={15} />Browse</button>
+                </div>
+              </Field>
               <Toggle checked={draft.confirmBrowserDownloads} onChange={(value) => set("confirmBrowserDownloads", value)}
                 label="Always ask before downloading"
                 hint={draft.confirmBrowserDownloads
-                  ? "Downloads from the browser show a small window first, so you can rename the file or choose a folder."
-                  : "Downloads from the browser start right away in your download folder, with no window. Videos download in the best quality."} />
+                  ? "Downloads from the browser and links you copy show a small window on top first, so you can rename the file or choose a folder."
+                  : "Downloads from the browser and links to files you copy start right away in your download folder, with no window. Videos download in the best quality."} />
               <Field label="Appearance">
                 <Segmented label="Theme" value={theme} onChange={onTheme} options={[
                   { value: "system", label: "Match system" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" },
@@ -207,7 +218,7 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
               <Toggle checked={draft.closeToTray} onChange={(value) => set("closeToTray", value)}
                 label="Keep running when the window is closed" hint="Downloads continue in the background. Quit from the tray icon." />
               <Toggle checked={draft.clipboardMonitor} onChange={(value) => set("clipboardMonitor", value)}
-                label="Offer to download copied links" hint="When you copy a link to a file, Namao offers to download it." />
+                label="Watch for copied links" hint="Copy a link to a file and Namao gets it ready to download." />
               <Toggle checked={draft.notifications} onChange={(value) => set("notifications", value)} label="Show a notification when a download finishes or fails" />
               <Toggle checked={draft.completionSound} onChange={(value) => set("completionSound", value)} label="Play a sound when a download finishes" />
               <Toggle checked={draft.showCompleteWindow} onChange={(value) => set("showCompleteWindow", value)}
@@ -315,9 +326,9 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
               <div className="setup-card">
                 <div>
                   <strong>Browser extension</strong>
-                  <p>{extension?.lastSeen ? `Connected. Last used ${shortDate(extension.lastSeen)}.` : "Not connected yet. It comes with Namao and takes a minute to add."}</p>
+                  <p>{outdated ? `Firefox has version ${extension?.version}. Add it again to get ${info?.version}.` : extension?.lastSeen ? `Connected. Last used ${shortDate(extension.lastSeen)}.` : "Not connected yet. It comes with Namao and takes a minute to add."}</p>
                 </div>
-                <button className={extension?.lastSeen ? "" : "primary"} onClick={() => setSettingUp(true)}>{extension?.lastSeen ? "Add to another browser" : "Add to your browser"}</button>
+                <button className={extension?.lastSeen && !outdated ? "" : "primary"} onClick={() => setSettingUp(true)}>{outdated ? "Update in Firefox" : extension?.lastSeen ? "Add to another browser" : "Add to your browser"}</button>
               </div>
               <Toggle checked={draft.browserIntegration} onChange={(value) => set("browserIntegration", value)}
                 label="Take over downloads from the browser" hint="With the Namao extension installed, files you download in the browser come to Namao instead." />

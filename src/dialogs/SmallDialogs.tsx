@@ -21,7 +21,7 @@ export function DeleteDialog({ count, anyFinished, onClose, onConfirm }: {
         <p>Running downloads are stopped first.</p>
         <Toggle checked={deleteFiles} onChange={setDeleteFiles}
           label="Also delete the files from disk"
-          hint={anyFinished ? "Finished files are moved out of your folders permanently." : "Removes the partly downloaded data."} />
+          hint={anyFinished ? "Finished files are deleted permanently." : "Partly downloaded data is always deleted."} />
       </div>
     </Modal>
   );

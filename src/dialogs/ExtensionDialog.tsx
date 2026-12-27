@@ -2,6 +2,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { CheckCircle2, Copy, FolderOpen, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorText, on, type Browser, type ExtensionContact } from "../api";
+import { SETUP_BROWSER } from "../ExtensionSetup";
 import { Modal, Segmented } from "../ui";
 
 const PAGES = { chromium: "chrome://extensions", firefox: "about:debugging#/runtime/this-firefox" };
@@ -12,15 +13,19 @@ export function ExtensionDialog({ onClose, onToast }: { onClose: () => void; onT
   const [browsers, setBrowsers] = useState<Browser[]>([]);
   const [id, setId] = useState("");
   const [folder, setFolder] = useState("");
+  const [addon, setAddon] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [connected, setConnected] = useState(false);
+  const [seen, setSeen] = useState<string | null>(null);
   const list = browsers.length ? browsers : FALLBACK;
   const browser = list.find((item) => item.id === id) ?? list[0];
   const firefox = browser.kind === "firefox";
+  // Another browser that already has the extension doesn't count.
+  const connected = seen !== null && (seen === "firefox") === firefox;
 
   useEffect(() => {
     api.installedBrowsers().then(setBrowsers).catch(() => {});
-    return on<ExtensionContact>("extension-seen", () => setConnected(true));
+    api.prepareFirefoxAddon().then(setAddon).catch(() => {});
+    return on<ExtensionContact>("extension-seen", (contact) => setSeen(contact.browser));
   }, []);
 
   useEffect(() => {
@@ -29,6 +34,10 @@ export function ExtensionDialog({ onClose, onToast }: { onClose: () => void; onT
   }, [browser.kind]);
 
   const copy = async (text: string) => { await writeText(text); onToast("Copied"); };
+  const startSetup = () => {
+    localStorage.setItem(SETUP_BROWSER, browser.name);
+    api.startExtensionSetup(browser.id).catch((err) => onToast(errorText(err), "error"));
+  };
   const openPage = () => api.openExtensionsPage(browser.id).catch((err) => onToast(errorText(err), "error"));
 
   return (
@@ -42,12 +51,36 @@ export function ExtensionDialog({ onClose, onToast }: { onClose: () => void; onT
       <div className="stack">
         <p className="muted">Puts a download button on videos and sends the browser's downloads to Namao. The extension is already on this computer, so there is nothing to download.</p>
         {list.length > 1 && <Segmented label="Browser" value={browser.id} onChange={setId} options={list.map((item) => ({ value: item.id, label: item.name }))} />}
-        <ol className="steps">
+        {firefox && addon ? <ol className="steps">
+          <li>
+            <div><strong>Open it in Firefox</strong><span>Firefox asks whether to add Namao. Allow it, then choose Add.</span></div>
+            <div className="step-actions">
+              <button className="primary" onClick={() => api.openFirefoxAddon().catch((err) => onToast(errorText(err), "error"))}>Add to Firefox</button>
+            </div>
+          </li>
+          <li>
+            <div><strong>Or install it from the file</strong>
+              <span>On the <code>about:addons</code> page, click the gear, then “Install Add-on From File…” and choose this file:</span>
+              <code className="truncate" title={addon}>{addon}</code></div>
+            <div className="step-actions">
+              <button className="icon-button" aria-label="Copy the file path" title="Copy the file path" onClick={() => copy(addon)}><Copy size={14} /></button>
+              <button onClick={() => api.revealPath(addon).catch((err) => onToast(errorText(err), "error"))}><FolderOpen size={14} />Show</button>
+            </div>
+          </li>
+        </ol> : <>
+        {!firefox && browsers.length > 0 && <div className="setup-card">
+          <div>
+            <strong>Add it with one drag</strong>
+            <p>{browser.name} opens with a small Namao window on top that shows what to do: turn on Developer mode, then drag the extension onto the page.</p>
+          </div>
+          <button className="primary" onClick={startSetup}>Add to {browser.name}</button>
+        </div>}
+        <details className="by-hand" open={firefox || !browsers.length}><summary>{firefox ? "Steps" : "Or do it by hand"}</summary><ol className="steps">
           <li>
             <div><strong>Open the extensions page</strong><span>If the browser opens somewhere else, paste this address: <code>{PAGES[browser.kind]}</code></span></div>
             <div className="step-actions">
               <button className="icon-button" aria-label="Copy the address" title="Copy the address" onClick={() => copy(PAGES[browser.kind])}><Copy size={14} /></button>
-              {browsers.length > 0 && <button className="primary" onClick={openPage}>Open {browser.name}</button>}
+              {browsers.length > 0 && <button onClick={openPage}>Open {browser.name}</button>}
             </div>
           </li>
           <li>
@@ -63,8 +96,8 @@ export function ExtensionDialog({ onClose, onToast }: { onClose: () => void; onT
               <button disabled={!folder} onClick={() => api.revealPath(folder).catch((err) => onToast(errorText(err), "error"))}><FolderOpen size={14} />Show</button>
             </div>
           </li>
-        </ol>
-        {firefox && <p className="form-note">Firefox removes add-ons loaded this way when it closes, so repeat steps 2 and 3 after restarting it. Chrome, Edge and Brave keep the extension.</p>}
+        </ol></details></>}
+        {firefox && !addon && <p className="form-note">Firefox removes add-ons loaded this way when it closes, so repeat steps 2 and 3 after restarting it. Chrome, Edge and Brave keep the extension.</p>}
       </div>
     </Modal>
   );

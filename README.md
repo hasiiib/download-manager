@@ -62,7 +62,10 @@ curl -fLo /tmp/Namao.deb https://github.com/hasiiib/download-manager/releases/la
 
 ## Browser extension
 
-The extension comes with Namao, so there is nothing else to download. Namao offers to set it up when you first open it. You can also find it in **Settings > Browser**. It works in Chrome, Edge, Brave, Vivaldi, Opera and Firefox.
+The extension comes with Namao, so there is nothing else to download. Namao offers to set it up when you first open it. You can also find it in **Settings > Browser**. It works in Chrome, Edge, Brave, Vivaldi, Opera and Firefox (version 140 or newer).
+
+- **Firefox:** click **Add to Firefox** and choose **Add**.
+- **Chrome, Edge, Brave and others:** click **Add**, turn on **Developer mode** on the page that opens, and drag the extension onto it from the small Namao window.
 
 <p align="center"><img src="docs/screenshots/extension.png" alt="The download button on a video, with its quality menu" width="760"></p>
 
@@ -70,7 +73,7 @@ The extension comes with Namao, so there is nothing else to download. Namao offe
 
 - Press <kbd>Ctrl</kbd>+<kbd>V</kbd> (<kbd>⌘V</kbd> on a Mac) in Namao to download the link you copied. Press <kbd>?</kbd> for all shortcuts.
 - The first video asks to install a small free tool, [yt-dlp](https://github.com/yt-dlp/yt-dlp).
-- Firefox removes the extension each time it closes, because it isn't in Mozilla's store. Other browsers keep it.
+- Drive C filling up? Set **Settings > General > Temporary folder** and the download folder to another drive. Leftover files are deleted automatically.
 - Download only what you have the right to.
 
 <sub>Uses [aria2](https://github.com/aria2/aria2) (GPL-2.0-or-later) as a separate program. The video in the screenshots is Big Buck Bunny, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>

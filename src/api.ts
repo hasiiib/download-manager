@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type DownloadStatus = "active" | "waiting" | "paused" | "complete" | "error" | "removed" | "interrupted" | "recovering";
+export type DownloadStatus = "active" | "waiting" | "paused" | "complete" | "error" | "removed" | "interrupted" | "recovering" | "moving";
 
 export interface DownloadOptions {
   directory?: string;
@@ -44,6 +44,8 @@ export interface Download {
   connections: number;
   queuePosition: number | null;
   options: DownloadOptions;
+  /** Private folder that holds the download until it finishes. Empty when it is written straight to outputDir. */
+  tempDir: string;
 }
 
 export interface Probe {
@@ -169,6 +171,8 @@ export interface Settings {
   seedMinutes: number;
   seedRatio: number;
   downloadDir: string;
+  /** Where unfinished downloads are kept. Empty = next to the finished file. */
+  tempDir: string;
   categoryExtensions: Record<string, string[]>;
   categoryDirectories: Record<string, string>;
   organizeByCategory: boolean;
@@ -270,7 +274,14 @@ export const api = {
   takeExternal: () => invoke<ExternalRequest[]>("take_external_requests"),
   extensionStatus: () => invoke<ExtensionContact>("extension_status"),
   prepareExtension: (kind: Browser["kind"]) => invoke<string>("prepare_extension", { kind }),
+  /** Path of the add-on signed by Mozilla, or null when this build has none. */
+  prepareFirefoxAddon: () => invoke<string | null>("prepare_firefox_addon"),
+  openFirefoxAddon: () => invoke<void>("open_firefox_addon"),
   installedBrowsers: () => invoke<Browser[]>("installed_browsers"),
+  /** Open the browser's extensions page and the helper window to drag the extension from. */
+  startExtensionSetup: (id: string) => invoke<void>("start_extension_setup", { id }),
+  /** Drag a file or folder out of Namao into another app. Call it from a dragstart event. */
+  dragOut: (path: string, image: string) => invoke<void>("plugin:drag|start_drag", { item: [path], image, options: { mode: "copy" }, onEvent: new Channel() }),
   openExtensionsPage: (id: string) => invoke<void>("open_extensions_page", { id }),
 };
 

@@ -5,8 +5,8 @@ import { api, on, type ExternalRequest, type Queue, type Settings } from "./api"
 import { applyTheme, rememberOpenWhenDone } from "./App";
 import { AddDialog, type AddInitial } from "./dialogs/AddDialog";
 
-const WIDTH = 500;
-const MAX_HEIGHT = 720;
+const WIDTH = 440;
+const MAX_HEIGHT = 540;
 
 function initialFor(request: ExternalRequest): AddInitial {
   if (request.kind === "media") return { url: request.url, video: true, fromBrowser: true };
@@ -64,10 +64,18 @@ export function PromptWindow() {
   useEffect(() => {
     const modal = shell.current?.querySelector<HTMLElement>(".modal");
     if (!modal) return;
+    let last = 0;
     const fit = () => {
       const body = modal.querySelector<HTMLElement>(".modal-body");
       const natural = modal.offsetHeight - (body?.clientHeight ?? 0) + (body?.scrollHeight ?? 0);
-      void getCurrentWindow().setSize(new LogicalSize(WIDTH, Math.min(MAX_HEIGHT, Math.ceil(natural)))).catch(() => {});
+      const height = Math.min(MAX_HEIGHT, Math.ceil(natural));
+      if (height === last) return;
+      // More options makes it much taller, so keep all of it on the screen.
+      const recenter = last > 0 && height - last > 150;
+      last = height;
+      const window = getCurrentWindow();
+      void window.setSize(new LogicalSize(WIDTH, height))
+        .then(() => { if (recenter) globalThis.setTimeout(() => { window.center().catch(() => {}); }, 80); }).catch(() => {});
     };
     const observer = new ResizeObserver(fit);
     observer.observe(modal);

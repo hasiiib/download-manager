@@ -145,7 +145,7 @@ export function Details({ row, history, onClose, onToast, onPrompt, onChooseFile
   };
 
   const source = file?.source ?? row.media?.source ?? "";
-  const savedTo = file?.path || file?.outputDir || row.media?.outputDir || "";
+  const savedTo = (file?.tempDir ? "" : file?.path) || file?.outputDir || row.media?.outputDir || "";
   const hashMatch = hash.value && hash.compare.trim() ? hash.value.toLowerCase() === hash.compare.trim().toLowerCase() : null;
 
   return (

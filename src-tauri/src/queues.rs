@@ -334,7 +334,7 @@ pub enum Step { Start(Vec<String>), Wait, Finished { failed: usize } }
 
 pub fn plan(queue: &Queue, statuses: &BTreeMap<String, String>) -> Step {
     let members: Vec<(&String, &str)> = queue.gids.iter().filter_map(|gid| statuses.get(gid).map(|status| (gid, status.as_str()))).collect();
-    let running = members.iter().filter(|(_, status)| matches!(*status, "active" | "waiting" | "recovering")).count();
+    let running = members.iter().filter(|(_, status)| matches!(*status, "active" | "waiting" | "recovering" | "moving")).count();
     let pending: Vec<String> = members.iter().filter(|(_, status)| *status == "paused").map(|(gid, _)| (*gid).clone()).collect();
     if running == 0 && pending.is_empty() {
         let failed = members.iter().filter(|(_, status)| matches!(*status, "error" | "removed" | "interrupted")).count();
@@ -463,6 +463,8 @@ mod tests {
         assert_eq!(plan(&queue, &statuses(&[("a", "active"), ("b", "waiting"), ("c", "paused")])), Step::Wait);
         assert_eq!(plan(&queue, &statuses(&[("a", "paused"), ("b", "paused"), ("c", "paused")])), Step::Start(vec!["a".into(), "b".into()]));
         assert_eq!(plan(&queue, &statuses(&[("a", "complete"), ("b", "error")])), Step::Finished { failed: 1 });
+        // A file still on its way to its folder must not be cut off by a shutdown.
+        assert_eq!(plan(&queue, &statuses(&[("a", "complete"), ("b", "moving")])), Step::Wait);
         assert_eq!(plan(&queue, &statuses(&[])), Step::Finished { failed: 0 });
     }
 

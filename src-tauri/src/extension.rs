@@ -5,6 +5,7 @@ use crate::{state::AppState, util::{self, find_executable, hidden_command, unix_
 use serde::{Deserialize, Serialize};
 use std::{path::{Path, PathBuf}, process::Stdio};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 pub const CONTACT_FILE: &str = "extension.json";
 
@@ -56,6 +57,32 @@ pub async fn prepare_extension(app: AppHandle, kind: String) -> Result<String, S
     install_copy(&app, &kind).map(|path| path.to_string_lossy().into_owned())
 }
 
+/// The add-on signed by Mozilla, which Firefox installs for good. Builds made
+/// without a signing key don't have it.
+const ADDON_RESOURCE: &str = "browser-extension/firefox/namao-firefox.xpi";
+
+fn save_addon(app: &AppHandle) -> Result<Option<PathBuf>, String> {
+    let source = app.path().resolve(ADDON_RESOURCE, tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
+    if !source.is_file() { return Ok(None); }
+    let target = util::home().join("Namao Extension").join("Namao for Firefox.xpi");
+    std::fs::create_dir_all(util::home().join("Namao Extension")).and_then(|()| std::fs::copy(&source, &target))
+        .map_err(|error| format!("Could not save the extension: {error}"))?;
+    Ok(Some(target))
+}
+
+/// Save the signed Firefox add-on where the browser can read it and return its path, if this build has one.
+#[tauri::command]
+pub async fn prepare_firefox_addon(app: AppHandle) -> Result<Option<String>, String> {
+    Ok(save_addon(&app)?.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Open the signed add-on in Firefox, which then asks to install it.
+#[tauri::command]
+pub async fn open_firefox_addon(app: AppHandle) -> Result<(), String> {
+    let addon = save_addon(&app)?.ok_or("This build has no signed Firefox add-on")?;
+    open_in_browser("firefox", addon.as_os_str())
+}
+
 /// After an update, renew the copies people already use. Browsers read the
 /// new files the next time they start.
 pub fn refresh_installed(app: &AppHandle) {
@@ -74,6 +101,8 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
+        // The signed add-on is saved on its own.
+        if target.extension().is_some_and(|ext| ext == "xpi") { continue; }
         if entry.file_type()?.is_dir() { copy_dir(&entry.path(), &target)?; } else { std::fs::copy(entry.path(), target)?; }
     }
     Ok(())
@@ -119,9 +148,24 @@ pub fn installed_browsers() -> Vec<Browser> {
 /// from outside and show a new tab instead, so the window also offers it to copy.
 #[tauri::command]
 pub fn open_extensions_page(id: String) -> Result<(), String> {
+    open_in_browser(&id, if id == "firefox" { "about:debugging#/runtime/this-firefox" } else { "chrome://extensions" }.as_ref())
+}
+
+/// Open the browser's extensions page together with the small helper window,
+/// from which the extension is dragged onto that page. Chrome opens a new tab
+/// instead of the page, so the address is ready to paste there.
+#[tauri::command]
+pub async fn start_extension_setup(app: AppHandle, id: String) -> Result<(), String> {
+    install_copy(&app, "chromium")?;
+    if let Err(error) = app.clipboard().write_text("chrome://extensions") { eprintln!("Clipboard unavailable: {error}"); }
+    open_extensions_page(id)?;
+    crate::desktop::show_setup_window(&app);
+    Ok(())
+}
+
+fn open_in_browser(id: &str, page: &std::ffi::OsStr) -> Result<(), String> {
     let entry = KNOWN.iter().find(|entry| entry.browser.id == id).ok_or("Choose a browser")?;
     let path = locate(entry).ok_or_else(|| format!("{} was not found", entry.browser.name))?;
-    let page = if entry.browser.kind == "firefox" { "about:debugging#/runtime/this-firefox" } else { "chrome://extensions" };
     let mut command = if cfg!(target_os = "macos") {
         let mut command = hidden_command("/usr/bin/open");
         command.arg("-a").arg(&path).arg(page);
