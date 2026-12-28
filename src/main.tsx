@@ -5,10 +5,13 @@ import App, { applyTheme } from "./App";
 import { DropBox } from "./DropBox";
 import { ExtensionSetup } from "./ExtensionSetup";
 import { PromptWindow } from "./PromptWindow";
+import "@fontsource-variable/inter";
 import "./style.css";
 
 const saved = localStorage.getItem("namao-theme");
 applyTheme(saved === "light" || saved === "dark" ? saved : "system");
+
+document.documentElement.classList.toggle("glass", !navigator.userAgent.includes("Linux"));
 
 /** Shows what went wrong instead of an empty window, with a way back. */
 class Recover extends Component<{ children: ReactNode }, { error: Error | null }> {

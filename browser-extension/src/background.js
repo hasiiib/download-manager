@@ -15,7 +15,7 @@ async function appStatus(force = false) {
   if (!force && Date.now() < statusCache.until) return statusCache.value;
   let value = null;
   try {
-    const response = await fetch(ENDPOINT + "/status", { headers: HEADERS, cache: "no-store" });
+    const response = await fetch(ENDPOINT + "/status", { headers: HEADERS, cache: "no-store", signal: AbortSignal.timeout(3000) });
     if (response.ok) value = await response.json();
   } catch { /* not running */ }
   // Ask again soon while Namao is closed, so opening it takes effect right away.
@@ -35,7 +35,7 @@ async function send(payload) {
   if (body.url && /^https?:/i.test(body.url)) body.cookies = await cookieHeader(body.url);
   let response;
   try {
-    response = await fetch(ENDPOINT + "/add", { method: "POST", headers: HEADERS, body: JSON.stringify(body) });
+    response = await fetch(ENDPOINT + "/add", { method: "POST", headers: HEADERS, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
   } catch { throw new Error(NOT_RUNNING); }
   if (!response.ok) throw new Error(`Namao refused the request (${response.status})`);
 }
@@ -69,44 +69,88 @@ function excluded(host, list) {
   });
 }
 
-/** Chrome only knows the file's name a moment after the download starts. */
-async function withFileName(item) {
-  for (let attempt = 0; attempt < 8 && !item.filename; attempt += 1) {
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const [fresh] = await api.downloads.search({ id: item.id });
-    if (!fresh) break;
-    item = fresh;
+/** Hands a download to Namao. True when Namao has it, false when it stays in the browser. */
+async function takeOver(item) {
+  const url = item.finalUrl || item.url || "";
+  if (!/^(https?|ftp):/i.test(url)) return false; // blob: and data: only exist inside the browser
+  if (!(await prefs()).capture) return false;
+  const status = await appStatus();
+  if (!status?.enabled) return false;
+  if (excluded(hostOf(url), status.excludeHosts) || excluded(hostOf(item.referrer || ""), status.excludeHosts)) return false;
+  const extension = extensionOf(item.filename) || extensionOf(url) || MIME_TYPES[(item.mime || "").split(";")[0]] || "";
+  if (!status.captureAll) {
+    const wanted = new Set([...(status.captureExtensions || []).map(value => String(value).toLowerCase()), "torrent", "metalink", "meta4"]);
+    if (!wanted.has(extension)) return false;
   }
-  return item;
+  await send({
+    kind: "download", url, referrer: item.referrer || "",
+    // Without an extension it is only a temporary name; Namao finds the real one.
+    fileName: extensionOf(item.filename) ? baseName(item.filename) : "",
+    fileSize: Math.max(0, item.totalBytes || 0, item.fileSize || 0), mime: item.mime || "",
+  });
+  return true;
 }
 
-api.downloads.onCreated.addListener(async created => {
+/** Removes the browser's own copy, also when it was already finished. */
+async function dropCopy(id) {
+  await api.downloads.cancel(id).catch(() => {});
+  await api.downloads.removeFile(id).catch(() => {});
+  await api.downloads.erase({ id }).catch(() => {});
+}
+
+if (api.downloads.onDeterminingFilename) {
+  // Chromium holds the download until suggest() is called, so even a tiny file
+  // can't finish in the browser while Namao takes it.
+  api.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    takeOver(item).then(taken => taken && dropCopy(item.id))
+      .catch(() => { /* Namao is closed or refused: the browser keeps the download */ })
+      .finally(() => suggest());
+    return true;
+  });
+} else {
+  // Firefox can't hold a download, so files that are clearly meant to be saved
+  // are taken when the answer from the site arrives, before anything is saved.
+  api.webRequest?.onHeadersReceived.addListener(async details => {
+    const item = fileFromHeaders(details);
+    if (!item || !(await takeOver(item).catch(() => false))) return {};
+    void closeEmptyTab(details.tabId);
+    return { cancel: true };
+  }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] }, ["blocking", "responseHeaders"]);
+  // Everything else, like links that ask to be saved.
+  api.downloads.onCreated.addListener(async item => {
+    if (item.state && item.state !== "in_progress") return;
+    if (await takeOver(item).catch(() => false)) await dropCopy(item.id);
+  });
+}
+
+// Types Firefox never shows in a tab.
+const SAVED_TYPES = new Set(["application/octet-stream", ...Object.keys(MIME_TYPES).filter(type => type.startsWith("application/") && type !== "application/pdf")]);
+
+/** The download a response starts, or null when it is an ordinary page. */
+function fileFromHeaders({ url, method, statusCode, responseHeaders, originUrl }) {
+  if (method !== "GET" || statusCode !== 200) return null;
+  const header = name => responseHeaders?.find(entry => entry.name.toLowerCase() === name)?.value || "";
+  const disposition = header("content-disposition"), mime = header("content-type").split(";")[0].trim().toLowerCase();
+  if (!/^\s*attachment/i.test(disposition) && !(SAVED_TYPES.has(mime) && !disposition)) return null;
+  return { url, mime, referrer: originUrl || "", filename: nameFromHeader(disposition), totalBytes: header("content-encoding") ? 0 : Number(header("content-length")) || 0 };
+}
+
+function nameFromHeader(disposition) {
+  const encoded = /filename\*\s*=\s*utf-8'[^']*'([^;]+)/i.exec(disposition)?.[1];
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
   try {
-    const url = created.finalUrl || created.url || "";
-    if (!/^(https?|ftp):/i.test(url)) return; // blob: and data: only exist inside the browser
-    if (created.state && created.state !== "in_progress") return;
-    if (!(await prefs()).capture) return;
-    const status = await appStatus();
-    if (!status?.enabled) return;
-    if (excluded(hostOf(url), status.excludeHosts) || excluded(hostOf(created.referrer || ""), status.excludeHosts)) return;
-    const item = await withFileName(created);
-    const extension = extensionOf(item.filename) || extensionOf(url) || MIME_TYPES[(item.mime || "").split(";")[0]] || "";
-    if (!status.captureAll) {
-      const wanted = new Set([...(status.captureExtensions || []).map(value => String(value).toLowerCase()), "torrent", "metalink", "meta4"]);
-      if (!wanted.has(extension)) return;
-    }
-    await send({
-      kind: "download", url, referrer: item.referrer || "",
-      // Without an extension it is only a temporary name; Namao finds the real one.
-      fileName: extensionOf(item.filename) ? baseName(item.filename) : "",
-      fileSize: Math.max(0, item.totalBytes || 0, item.fileSize || 0), mime: item.mime || "",
-    });
-    // Namao has it, so the browser's own copy can go.
-    await api.downloads.cancel(item.id).catch(() => {});
-    await api.downloads.removeFile?.(item.id).catch(() => {});
-    await api.downloads.erase({ id: item.id }).catch(() => {});
-  } catch { /* Namao is closed or refused: the browser keeps the download */ }
-});
+    if (encoded) return decodeURIComponent(encoded.trim());
+    // Headers arrive one character per byte.
+    const bytes = Uint8Array.from((plain?.[1] ?? plain?.[2] ?? "").trim(), letter => letter.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch { return ""; } // Namao asks the site for the name itself
+}
+
+/** A link that opened a new tab only for the file leaves that tab empty. */
+async function closeEmptyTab(id) {
+  const tab = id >= 0 ? await api.tabs.get(id).catch(() => null) : null;
+  if (tab?.openerTabId != null && tab.url === "about:blank") await api.tabs.remove(id).catch(() => {});
+}
 
 // --- Right-click menus ----------------------------------------------------
 function setUp() {
