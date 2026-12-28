@@ -13,7 +13,13 @@ use tauri::{
     AppHandle, Manager, Wry,
 };
 
-struct TrayHandles { limiter: CheckMenuItem<Wry>, drop_box: CheckMenuItem<Wry> }
+struct TrayHandles {
+    limiter: CheckMenuItem<Wry>,
+    drop_box: CheckMenuItem<Wry>,
+    /// Every entry with its label, to announce the labels again on Linux.
+    #[cfg(target_os = "linux")]
+    labels: Vec<(tauri::menu::MenuItemKind<Wry>, String)>,
+}
 
 pub fn create(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show Namao", true, None::<&str>)?;
@@ -60,13 +66,13 @@ pub fn create(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
                             "drop_box" => {
                                 if let Ok(mut settings) = state.settings_snapshot() {
                                     settings.drop_target = !settings.drop_target;
-                                    let _ = crate::state::apply_settings(&state, settings).await;
+                                    switch(&state, settings).await;
                                 }
                             }
                             _ => {
                                 if let Ok(mut settings) = state.settings_snapshot() {
                                     settings.speed_limiter_enabled = Some(!settings.limiter_on());
-                                    let _ = crate::state::apply_settings(&state, settings).await;
+                                    switch(&state, settings).await;
                                 }
                             }
                         }
@@ -81,8 +87,68 @@ pub fn create(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    app.manage(TrayHandles { limiter, drop_box });
+    #[cfg(target_os = "linux")]
+    let labels = {
+        let mut labels = Vec::new();
+        for item in menu.items()? {
+            let text = match &item {
+                tauri::menu::MenuItemKind::MenuItem(entry) => entry.text()?,
+                tauri::menu::MenuItemKind::Check(entry) => entry.text()?,
+                _ => continue,
+            };
+            labels.push((item, text));
+        }
+        labels
+    };
+    app.manage(TrayHandles {
+        limiter,
+        drop_box,
+        #[cfg(target_os = "linux")]
+        labels,
+    });
+    #[cfg(target_os = "linux")]
+    keep_labels_fresh(app);
     Ok(())
+}
+
+/// The GNOME tray extension asks for the menu labels only once. When that
+/// answer gets lost the menu stays blank, though its entries still work. Any
+/// change to a label makes it read them all again the next time the menu
+/// opens, so an invisible character is added and removed now and then.
+#[cfg(target_os = "linux")]
+fn keep_labels_fresh(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut marked = false;
+        std::thread::sleep(Duration::from_secs(5));
+        while let Some(handles) = app.try_state::<TrayHandles>() {
+            marked = !marked;
+            for (item, text) in &handles.labels {
+                let text = label_text(text, marked);
+                let _ = match item {
+                    tauri::menu::MenuItemKind::MenuItem(entry) => entry.set_text(text),
+                    tauri::menu::MenuItemKind::Check(entry) => entry.set_text(text),
+                    _ => Ok(()),
+                };
+            }
+            std::thread::sleep(Duration::from_secs(20));
+        }
+    });
+}
+
+/// The label, with a zero-width space at its end when `marked`.
+#[cfg(target_os = "linux")]
+fn label_text(text: &str, marked: bool) -> String {
+    if marked { format!("{text}\u{200B}") } else { text.to_string() }
+}
+
+/// Apply a switch from the menu. The menu ticks itself when clicked, so the
+/// tick goes back when the change could not be made.
+async fn switch(state: &AppState, settings: Settings) {
+    if let Err(error) = crate::state::apply_settings(state, settings).await {
+        eprintln!("Tray switch failed: {error}");
+        if let Ok(current) = state.settings_snapshot() { refresh(&state.app, &current); }
+    }
 }
 
 pub fn refresh(app: &AppHandle, settings: &Settings) {
@@ -186,6 +252,15 @@ fn badge(glyph: &Image<'_>, (r, g, b): (u8, u8, u8), size: u32) -> Image<'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refreshed_label_differs_but_looks_the_same() {
+        let marked = label_text("Show Namao", true);
+        assert_ne!(marked, "Show Namao");
+        assert_eq!(marked.trim_end_matches('\u{200B}'), "Show Namao");
+        assert_eq!(label_text("Show Namao", false), "Show Namao");
+    }
 
     #[test]
     fn the_tray_icon_takes_the_connection_colour() {

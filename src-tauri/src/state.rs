@@ -33,6 +33,8 @@ pub struct AppState {
     /// Moves that ended since the last engine sync.
     pub moved: Mutex<Vec<Download>>,
     pub queues: Mutex<Vec<Queue>>,
+    /// Downloads the user paused; queues leave them alone until they are resumed.
+    pub held: Mutex<BTreeSet<String>>,
     pub media: Arc<MediaState>,
     pub feeds: Mutex<BTreeMap<String, FeedSubscription>>,
     pub last_history_save: Mutex<Instant>,

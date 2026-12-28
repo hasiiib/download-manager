@@ -661,6 +661,7 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
     let mut changed = false;
     let mut remove_parents: Vec<String> = Vec::new();
     let mut adopt: Vec<(String, Value, Option<u32>)> = Vec::new();
+    let mut heirs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (gid, (status, position)) in &live {
         if !entries.contains_key(gid) {
             if let Some(parent) = status.get("following").and_then(Value::as_str) {
@@ -683,11 +684,13 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
             child.leftovers.push(Path::new(&child.output_dir).join(format!("{hash}.torrent")).to_string_lossy().into_owned());
         }
         child.queue_position = position;
+        heirs.entry(parent_gid.clone()).or_default().push(gid.clone());
         entries.insert(gid, child);
         remove_parents.push(parent_gid);
         urgent = true;
         changed = true;
     }
+    for (parent, children) in &heirs { crate::queues::replace_member(state, parent, children); }
     let now = unix_now();
     let gids: Vec<String> = entries.keys().cloned().collect();
     for gid in gids {
@@ -859,6 +862,10 @@ async fn control_one(state: &AppState, gid: &str, action: &str) -> Result<(), St
         return Ok(());
     }
     let method = control_method(action, status)?;
+    match action {
+        "pause" => crate::queues::hold(state, [gid.to_string()]),
+        _ => crate::queues::release(state, [&gid.to_string()]),
+    }
     state.engine.rpc(method, vec![json!(gid)]).await?;
     let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
     if let Some(entry) = entries.get_mut(gid) {
@@ -895,6 +902,10 @@ pub async fn control_all_downloads(state: State<'_, AppState>, action: String) -
 
 pub async fn control_all(state: &AppState, action: &str) -> Result<usize, String> {
     let method = match action { "pause" => "forcePauseAll", "resume" => "unpauseAll", _ => return Err("Unsupported action".into()) };
+    let unfinished: Vec<String> = state.downloads.lock().map_err(|e| e.to_string())?.values()
+        .filter(|item| matches!(item.status.as_str(), "active" | "waiting" | "paused")).map(|item| item.gid.clone()).collect();
+    if action == "pause" { crate::queues::hold(state, unfinished); } else { crate::queues::release(state, &unfinished); }
+    let videos = crate::media::control_all(state, action);
     state.engine.rpc(method, vec![]).await?;
     let changed = {
         let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
@@ -912,7 +923,7 @@ pub async fn control_all(state: &AppState, action: &str) -> Result<usize, String
     };
     let _ = state.engine.rpc("saveSession", vec![]).await;
     state.notify_downloads_changed();
-    Ok(changed)
+    Ok(changed + videos)
 }
 
 /// The server refused or dropped connections, which servers that limit how
@@ -969,11 +980,14 @@ async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Down
     }
     let mut options = original.options.clone();
     options.start_paused = false;
+    // It takes over the place of the old one below, in whichever queue that is now.
+    options.queue.clear();
     if options.directory.is_empty() && !original.output_dir.is_empty() { options.directory = original.output_dir.clone(); }
     if original.is_torrent && original.options.file_name.is_empty() { options.file_name.clear(); }
     // A failed or stopped download carries on from its partial file; a finished one starts over.
     let resume = (original.status != "complete").then(|| original.temp_dir.clone());
     let replacement = enqueue_inner(state, original.source.clone(), options, resume).await?;
+    crate::queues::replace_member(state, gid, std::slice::from_ref(&replacement.gid));
     let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
     entries.remove(gid);
     if let Some(entry) = entries.get_mut(&replacement.gid) {

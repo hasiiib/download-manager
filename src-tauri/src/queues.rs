@@ -6,7 +6,7 @@ use crate::{platform, state::AppState, util::{self, unix_now}};
 use chrono::{Datelike, Local, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 use tauri::{Emitter, State};
 
 pub const QUEUES_FILE: &str = "queues.json";
@@ -160,6 +160,36 @@ fn find<'a>(queues: &'a mut [Queue], id: &str) -> Result<&'a mut Queue, String> 
     queues.iter_mut().find(|queue| queue.id == id).ok_or_else(|| "That queue no longer exists".to_string())
 }
 
+/// Downloads the user paused. A running queue must not start these again.
+pub fn hold(state: &AppState, gids: impl IntoIterator<Item = String>) {
+    if let Ok(mut held) = state.held.lock() { held.extend(gids); }
+}
+
+/// Let queues start these downloads again.
+pub fn release<'a>(state: &AppState, gids: impl IntoIterator<Item = &'a String>) {
+    if let Ok(mut held) = state.held.lock() { for gid in gids { held.remove(gid); } }
+}
+
+fn take_over(queues: &mut [Queue], old: &str, new: &[String]) -> bool {
+    let mut changed = false;
+    for queue in queues.iter_mut() {
+        if let Some(index) = queue.gids.iter().position(|gid| gid == old) {
+            queue.gids.splice(index..=index, new.iter().cloned());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A retry, or the files behind a magnet link, get a new id. They take the
+/// place of the old one, so the download stays in its queue.
+pub fn replace_member(state: &AppState, old: &str, new: &[String]) {
+    let Ok(mut queues) = state.queues.lock() else { return };
+    if take_over(&mut queues, old, new) {
+        if let Err(error) = persist(state, &queues) { eprintln!("Queue save failed: {error}"); }
+    }
+}
+
 fn statuses(state: &AppState) -> BTreeMap<String, String> {
     state.downloads.lock().map(|entries| entries.iter().map(|(gid, item)| (gid.clone(), item.status.clone())).collect()).unwrap_or_default()
 }
@@ -302,6 +332,7 @@ pub fn start_queue(state: State<'_, AppState>, id: String) -> Result<Vec<Queue>,
     update(&state, |queues| {
         let queue = find(queues, &id)?;
         if queue.gids.is_empty() { return Err("This queue is empty. Add downloads to it first.".into()); }
+        release(&state, &queue.gids);
         queue.state = "running".into();
         queue.power_at_unix = 0;
         queue.message = "Running.".into();
@@ -328,6 +359,8 @@ async fn engine_idle(state: &AppState) -> Result<bool, String> {
     Ok(waiting.as_array().is_some_and(|list| list.iter().all(|entry| entry.get("status").and_then(Value::as_str) == Some("paused"))))
 }
 
+const HELD: &str = "held";
+
 /// What a running queue should do next, given its members' statuses.
 #[derive(Debug, PartialEq)]
 pub enum Step { Start(Vec<String>), Wait, Finished { failed: usize } }
@@ -336,6 +369,8 @@ pub fn plan(queue: &Queue, statuses: &BTreeMap<String, String>) -> Step {
     let members: Vec<(&String, &str)> = queue.gids.iter().filter_map(|gid| statuses.get(gid).map(|status| (gid, status.as_str()))).collect();
     let running = members.iter().filter(|(_, status)| matches!(*status, "active" | "waiting" | "recovering" | "moving")).count();
     let pending: Vec<String> = members.iter().filter(|(_, status)| *status == "paused").map(|(gid, _)| (*gid).clone()).collect();
+    // Paused by the user: the queue is not finished, but waits for them.
+    if running == 0 && pending.is_empty() && members.iter().any(|(_, status)| *status == HELD) { return Step::Wait; }
     if running == 0 && pending.is_empty() {
         let failed = members.iter().filter(|(_, status)| matches!(*status, "error" | "removed" | "interrupted")).count();
         return Step::Finished { failed };
@@ -348,14 +383,22 @@ pub fn plan(queue: &Queue, statuses: &BTreeMap<String, String>) -> Step {
 /// engine sync, to hold back downloads that belong to queues that aren't running.
 pub async fn tick(state: &AppState, startup: bool) {
     let now = unix_now();
-    let statuses = statuses(state);
+    // The queues come first: whatever is in them by now is also in the list of downloads.
     let Ok(snapshot) = state.queues.lock().map(|queues| queues.clone()) else { return };
+    let mut statuses = statuses(state);
+    if let Ok(mut held) = state.held.lock() {
+        held.retain(|gid| statuses.contains_key(gid));
+        for gid in held.iter() {
+            if let Some(status) = statuses.get_mut(gid).filter(|status| *status == "paused") { *status = HELD.into(); }
+        }
+    }
 
     // Finished and deleted downloads leave their queue.
-    let stale = snapshot.iter().any(|queue| queue.gids.iter().any(|gid| statuses.get(gid).is_none_or(|status| status == "complete")));
-    if stale {
+    let stale: BTreeSet<&String> = snapshot.iter().flat_map(|queue| &queue.gids)
+        .filter(|gid| statuses.get(*gid).is_none_or(|status| status == "complete")).collect();
+    if !stale.is_empty() {
         let _ = update(state, |queues| {
-            for queue in queues.iter_mut() { queue.gids.retain(|gid| statuses.get(gid).is_some_and(|status| status != "complete")); }
+            for queue in queues.iter_mut() { queue.gids.retain(|gid| !stale.contains(gid)); }
             Ok(())
         });
     }
@@ -369,6 +412,7 @@ pub async fn tick(state: &AppState, startup: bool) {
                     let queue = find(queues, &queue.id)?;
                     queue.state = "running".into();
                     queue.message = "Started on schedule.".into();
+                    release(state, &queue.gids);
                     Ok(())
                 });
             }
@@ -427,6 +471,23 @@ mod tests {
 
     fn statuses(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|(gid, status)| (gid.to_string(), status.to_string())).collect()
+    }
+
+    #[test]
+    fn a_queue_leaves_downloads_the_user_paused_alone() {
+        let queue = Queue { gids: vec!["a".into(), "b".into()], concurrent: 1, ..Default::default() };
+        assert_eq!(plan(&queue, &statuses(&[("a", HELD), ("b", "paused")])), Step::Start(vec!["b".into()]));
+        assert_eq!(plan(&queue, &statuses(&[("a", HELD), ("b", "active")])), Step::Wait);
+        // Not finished either, or it could shut the computer down.
+        assert_eq!(plan(&queue, &statuses(&[("a", HELD), ("b", "complete")])), Step::Wait);
+    }
+
+    #[test]
+    fn a_download_with_a_new_id_keeps_its_place() {
+        let mut queues = vec![Queue { gids: vec!["a".into(), "b".into(), "c".into()], ..Default::default() }];
+        assert!(take_over(&mut queues, "b", &["x".into(), "y".into()]));
+        assert_eq!(queues[0].gids, ["a", "x", "y", "c"]);
+        assert!(!take_over(&mut queues, "b", &["z".into()]));
     }
 
     #[test]

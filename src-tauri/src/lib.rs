@@ -62,7 +62,7 @@ fn build_state(app: &tauri::AppHandle) -> Result<AppState, String> {
     let engine = engine::Engine::spawn(&data_dir, &settings)?;
     Ok(AppState {
         app: app.clone(), engine, data_dir,
-        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues),
+        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues), held: Mutex::default(),
         media, feeds: Mutex::new(feeds),
         last_history_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
         pending_external: Mutex::new(Vec::new()),
