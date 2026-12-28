@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Namao",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "identifier": "com.namao.downloader",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -84,7 +84,8 @@
       "nsis": {
         "installMode": "perMachine",
         "displayLanguageSelector": false,
-        "startMenuFolder": "Namao"
+        "startMenuFolder": "Namao",
+        "installerHooks": "./windows/installer.nsh"
       },
       "webviewInstallMode": {
         "type": "embedBootstrapper"

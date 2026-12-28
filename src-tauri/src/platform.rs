@@ -18,6 +18,37 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Start a program that needs an administrator. Windows asks for permission
+/// first, and this returns once that is answered. Starting such a program the
+/// usual way fails without asking.
+#[cfg(windows)]
+pub fn run_as_administrator(program: &Path, arguments: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{System::Com, UI::{Shell, WindowsAndMessaging::SW_SHOWNORMAL}};
+    const ERROR_CANCELLED: i32 = 1223;
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (verb, file, parameters) = (wide("runas".as_ref()), wide(program.as_os_str()), wide(arguments.as_ref()));
+    // SAFETY: the strings outlive the call, and COM is only released when it was set up here.
+    unsafe {
+        let com = Com::CoInitializeEx(std::ptr::null(), (Com::COINIT_APARTMENTTHREADED | Com::COINIT_DISABLE_OLE1DDE) as u32);
+        let mut info: Shell::SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<Shell::SHELLEXECUTEINFOW>() as u32;
+        info.fMask = Shell::SEE_MASK_NOASYNC | Shell::SEE_MASK_FLAG_NO_UI; // Namao shows the error itself.
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = parameters.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        let started = Shell::ShellExecuteExW(&mut info) != 0;
+        let error = std::io::Error::last_os_error();
+        if com >= 0 { Com::CoUninitialize(); }
+        match started {
+            true => Ok(()),
+            false if error.raw_os_error() == Some(ERROR_CANCELLED) => Err("Namao needs your permission to install the update.".into()),
+            false => Err(format!("Could not start the installer: {error}")),
+        }
+    }
+}
+
 pub const POWER_ACTIONS: [&str; 5] = ["none", "shutdown", "sleep", "hibernate", "quit"];
 
 /// Run an explicitly user-selected power action. No shell is involved.

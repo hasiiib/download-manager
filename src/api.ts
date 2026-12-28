@@ -141,7 +141,7 @@ export interface QueueUpdate {
 export interface UpdateInfo {
   available: boolean; current: string; version: string; notes: string; pageUrl: string;
   assetUrl: string; assetName: string; assetSize: number; publishedAt: string;
-  /** The update can install when Namao quits, without asking for a password. */
+  /** The update can install when Namao quits, without asking for permission. */
   installsItself: boolean;
   /** SHA-256 of the installer as GitHub reports it. Empty when unknown. */
   sha256: string;
