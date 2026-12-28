@@ -7,7 +7,15 @@ use std::{path::{Path, PathBuf}, time::Duration};
 use tauri::{Emitter, State};
 
 /// Where releases are published.
-pub const REPOSITORY: &str = "hasiiib/download-manager";
+pub const REPOSITORY: &str = "hasiiib/namao";
+/// The repository's name up to version 1.1.4. GitHub forwards it to the new one.
+const FORMER_REPOSITORY: &str = "hasiiib/download-manager";
+
+/// `v1.2.3/file` from the address of one of Namao's own release files.
+fn release_file(url: &str) -> Option<&str> {
+    [REPOSITORY, FORMER_REPOSITORY].iter()
+        .find_map(|name| url.strip_prefix(&format!("https://github.com/{name}/releases/download/")))
+}
 
 #[derive(Serialize, Default, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +108,7 @@ fn update_dir(data_dir: &Path) -> PathBuf { data_dir.join("updates") }
 /// Fetch the new version, check it, and get it ready so only a restart is left.
 #[tauri::command]
 pub async fn download_update(app: tauri::AppHandle, state: State<'_, AppState>, url: String, name: String, version: String, sha256: String) -> Result<(), String> {
-    if !url.starts_with(&format!("https://github.com/{REPOSITORY}/releases/download/")) { return Err("The update has an unexpected address".into()); }
+    if release_file(&url).is_none() { return Err("The update has an unexpected address".into()); }
     if parse_version(&version).is_none() { return Err("The update has an unexpected version".into()); }
     if state.staged_update.lock().map_err(|e| e.to_string())?.as_ref().is_some_and(|(ready, path)| *ready == version && path.exists()) { return Ok(()); }
     let dir = update_dir(&state.data_dir);
@@ -256,7 +264,7 @@ fn remove_installed(dir: &Path, current: &str) {
 }
 
 fn is_old_installer(source: &str, current: &str) -> bool {
-    source.strip_prefix(&format!("https://github.com/{REPOSITORY}/releases/download/"))
+    release_file(source)
         .and_then(|rest| rest.split('/').next()).and_then(parse_version)
         .is_some_and(|version| parse_version(current).is_some_and(|current| version <= current))
 }
@@ -465,6 +473,8 @@ mod tests {
         assert!(is_old_installer(&link("v1.1.3"), "1.1.4") && is_old_installer(&link("v1.1.4"), "1.1.4"));
         assert!(!is_old_installer(&link("v1.1.5"), "1.1.4"));
         assert!(!is_old_installer("https://example.org/v1.0.0/Namao-Linux.deb", "1.1.4"));
+        assert!(is_old_installer("https://github.com/hasiiib/download-manager/releases/download/v1.1.4/Namao-Linux.deb", "1.1.5"));
+        assert_eq!(release_file("https://github.com/someone/namao/releases/download/v9.0.0/Namao-Linux.deb"), None);
     }
 
     #[test]
