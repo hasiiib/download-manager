@@ -64,6 +64,17 @@
     return svg;
   }
 
+  /** Namao's logo, in its own colours. */
+  function logo() {
+    const svg = icon("M512 232C566 300 458 358 512 426C558 484 512 548 512 628", "M374 502 512 640 650 502", "M340 784H684");
+    svg.setAttribute("viewBox", "100 100 824 824");
+    svg.setAttribute("class", "logo");
+    const tile = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    for (const [name, value] of Object.entries({ x: 100, y: 100, width: 824, height: 824, rx: 190 })) tile.setAttribute(name, value);
+    svg.prepend(tile);
+    return svg;
+  }
+
   const host = el("div");
   host.style.cssText = "all:initial;position:fixed;top:0;left:0;z-index:2147483647;display:none;";
   const shadow = host.attachShadow({ mode: "closed" });
@@ -74,12 +85,17 @@
     @keyframes in { from { opacity: 0; transform: translateY(-3px); } }
     .pill { display: flex; height: 30px; border-radius: 9px; overflow: hidden; background: rgba(18, 22, 20, .86); box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 4px 16px rgba(0, 0, 0, .35); }
     button { all: unset; box-sizing: border-box; cursor: pointer; color: #fff; }
-    .pill button { display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 10px 0 8px; }
+    .pill button { display: flex; align-items: center; height: 100%; padding: 0 5px; }
     .pill button + button { padding: 0 7px; border-left: 1px solid rgba(255, 255, 255, .14); }
     .pill button:hover, .pill button:focus-visible { background: #15915f; }
     .pill button:disabled { cursor: default; }
     svg { width: 15px; height: 15px; fill: none; stroke: #4fe0a3; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
     button:hover svg, button:focus-visible svg { stroke: #fff; }
+    .pill .logo { width: 22px; height: 22px; stroke: #fff; stroke-width: 76; }
+    .logo rect { fill: #17b978; stroke: none; }
+    .busy .logo { animation: pulse .8s ease-in-out infinite alternate; }
+    @keyframes pulse { to { opacity: .4; } }
+    .mark { width: 22px; height: 22px; padding: 2px; }
     .menu { position: absolute; right: 0; top: 35px; width: 168px; padding: 4px; border-radius: 10px; background: #171b19; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 12px 32px rgba(0, 0, 0, .45); font-weight: 500; }
     .menu.up { top: auto; bottom: 35px; }
     .menu[hidden] { display: none; }
@@ -87,13 +103,20 @@
     .menu button:hover, .menu button:focus-visible { background: #15915f; }
     .menu hr { border: 0; border-top: 1px solid rgba(255, 255, 255, .1); margin: 4px; }
     .menu .quiet { color: #a5b0aa; }
-    @media (prefers-reduced-motion: reduce) { .wrap { animation: none; } }`;
+    @media (prefers-reduced-motion: reduce) { .wrap, .busy .logo { animation: none; } }`;
   const wrap = el("div", "wrap");
   const pill = el("div", "pill");
   const main = el("button");
-  main.title = "Download with Namao";
-  const label = el("span", "", "Download");
-  main.append(icon("M12 4v11", "m7 10.5 5 5 5-5", "M6 20h12"), label);
+  /** The button is only a picture, so its name says what it shows. */
+  function face(picture, text, className = "") {
+    main.replaceChildren(picture);
+    main.className = className;
+    main.title = text;
+    main.setAttribute("aria-label", text);
+  }
+  const mark = (className, ...paths) => { const svg = icon(...paths); svg.setAttribute("class", className); return svg; };
+  const ready = () => face(logo(), "Download with Namao");
+  ready();
   const more = el("button");
   more.title = "Choose quality";
   more.setAttribute("aria-label", "Choose quality");
@@ -134,7 +157,7 @@
     if (!current?.isConnected || document.fullscreenElement) { hide(); return; }
     const rect = current.getBoundingClientRect();
     if (rect.width < MIN_WIDTH || rect.height < MIN_HEIGHT || rect.bottom < 40 || rect.top > innerHeight - 40) { hide(); return; }
-    const width = pill.offsetWidth || 130;
+    const width = pill.offsetWidth || 62;
     const left = Math.min(rect.right, innerWidth) - width - 10;
     const top = Math.max(rect.top, 0) + 10;
     host.style.transform = `translate(${Math.round(Math.max(4, left))}px, ${Math.round(top)}px)`;
@@ -189,11 +212,12 @@
     busy = true;
     menu.hidden = true;
     main.disabled = true;
-    label.textContent = "Sending…";
+    face(logo(), "Sending…", "busy");
     const result = await api.runtime.sendMessage({ type: "namao-send", payload }).catch(() => null);
-    label.textContent = result?.ok ? "Sent" : "Failed";
+    if (result?.ok) face(mark("mark", "m5 12.5 4.5 4.5L19 7.5"), "Sent");
+    else face(mark("mark", "M6 6l12 12", "M18 6 6 18"), "Failed");
     if (!result?.ok) toast("Namao isn't running. Open it and try again.");
-    setTimeout(() => { busy = false; main.disabled = false; label.textContent = "Download"; hide(); }, 1400);
+    setTimeout(() => { busy = false; main.disabled = false; ready(); hide(); }, 1400);
   }
 
   function toast(text) {

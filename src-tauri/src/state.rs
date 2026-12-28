@@ -33,14 +33,16 @@ pub struct AppState {
     /// Moves that ended since the last engine sync.
     pub moved: Mutex<Vec<Download>>,
     pub queues: Mutex<Vec<Queue>>,
+    /// Downloads the user paused; queues leave them alone until they are resumed.
+    pub held: Mutex<BTreeSet<String>>,
     pub media: Arc<MediaState>,
     pub feeds: Mutex<BTreeMap<String, FeedSubscription>>,
     pub last_history_save: Mutex<Instant>,
     pub pending_external: Mutex<Vec<ExternalRequest>>,
     /// Hand-offs waiting in the small "new download" window.
     pub pending_prompts: Mutex<Vec<ExternalRequest>>,
-    /// The prepared update: on macOS the new app, elsewhere the installer.
-    pub staged_update: Mutex<Option<PathBuf>>,
+    /// The prepared update and its version: on macOS the new app, elsewhere the installer.
+    pub staged_update: Mutex<Option<(String, PathBuf)>>,
     pub extension: Mutex<crate::extension::Contact>,
 }
 
@@ -96,6 +98,10 @@ pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        // Floating would do harm on Linux: GNOME raises a window once more when
+        // it stops floating, long after something else was put in front of it.
+        #[cfg(target_os = "linux")]
+        if crate::desktop::bring_forward(&window) { return; }
         // Newer macOS and Windows stop an app in the background from coming to
         // the front by itself, so the window would open behind the browser.
         // So it floats above other windows until it is clicked (see the

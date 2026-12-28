@@ -636,7 +636,14 @@ pub async fn start_media_download(state: State<'_, AppState>, request: MediaRequ
     };
     state.media.jobs.lock().map_err(|e| e.to_string())?.insert(job.id.clone(), job.clone());
     state.media.save();
-    spawn_worker(&state, job.clone())?;
+    if let Err(error) = spawn_worker(&state, job.clone()) {
+        // It never started, so it must not stay in the list as "downloading".
+        state.media.jobs.lock().map_err(|e| e.to_string())?.remove(&job.id);
+        state.media.save();
+        state.media.dirty.store(true, Ordering::Release);
+        staging::discard(&job.temp_dir);
+        return Err(error);
+    }
     Ok(job)
 }
 
@@ -827,6 +834,21 @@ pub async fn control_media(state: State<'_, AppState>, id: String, action: Strin
         }
         _ => Err("Unsupported action".into()),
     }
+}
+
+/// Pause or resume every video. Returns how many there were.
+pub fn control_all(state: &AppState, action: &str) -> usize {
+    let wanted = if action == "pause" { "downloading" } else { "paused" };
+    let jobs: Vec<MediaJob> = state.media.jobs.lock()
+        .map(|jobs| jobs.values().filter(|job| job.status == wanted).cloned().collect()).unwrap_or_default();
+    jobs.into_iter().filter(|job| {
+        let running = state.media.controls.lock().ok().and_then(|controls| controls.get(&job.id).cloned());
+        match (action, running) {
+            ("pause", Some(control)) => { control.store(PAUSE, Ordering::Release); true }
+            ("resume", None) => spawn_worker(state, job.clone()).inspect_err(|error| eprintln!("{error}")).is_ok(),
+            _ => false,
+        }
+    }).count()
 }
 
 fn remove_job_files(job: &MediaJob) -> Result<(), String> {

@@ -8,6 +8,23 @@ pub const DROP_LABEL: &str = "drop";
 /// The small "new download" window for downloads caught from the browser.
 pub const PROMPT_LABEL: &str = "catch";
 
+/// Give a window the keyboard. GNOME ignores requests that don't say when they
+/// were made, and only marks the window as "ready" behind the others, so this
+/// asks with the X server's own time.
+#[cfg(target_os = "linux")]
+pub fn bring_forward(window: &tauri::WebviewWindow) -> bool {
+    use gtk::prelude::*;
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        let Ok(window) = target.gtk_window() else { return };
+        window.deiconify();
+        window.show_all();
+        let time = window.window().and_then(|surface| surface.downcast::<gdkx11::X11Window>().ok())
+            .map(|surface| gdkx11::x11_get_server_time(&surface));
+        window.present_with_time(time.unwrap_or(0));
+    }).is_ok()
+}
+
 /// Show the "new download" window in front of whatever app is in front,
 /// without bringing up the main window.
 pub fn show_prompt_window(app: &AppHandle) {
@@ -18,6 +35,8 @@ pub fn show_prompt_window(app: &AppHandle) {
         let _ = window.set_always_on_top(false);
         let _ = window.set_always_on_top(true);
         let _ = window.set_focus();
+        #[cfg(target_os = "linux")]
+        bring_forward(&window);
         return;
     }
     let built = WebviewWindowBuilder::new(app, PROMPT_LABEL, WebviewUrl::App("index.html".into()))
@@ -32,7 +51,13 @@ pub fn show_prompt_window(app: &AppHandle) {
         .center()
         .focused(true)
         .build();
-    if let Err(error) = built { eprintln!("New download window unavailable: {error}"); }
+    match built {
+        #[cfg(target_os = "linux")]
+        Ok(window) => { bring_forward(&window); }
+        #[cfg(not(target_os = "linux"))]
+        Ok(_) => {}
+        Err(error) => eprintln!("New download window unavailable: {error}"),
+    }
 }
 
 /// The small window that floats over the browser while the extension is added.

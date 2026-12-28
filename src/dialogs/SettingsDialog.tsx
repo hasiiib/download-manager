@@ -63,19 +63,19 @@ function UpdatePanel({ version, update, onCheck, onDownload, onInstall }: {
     icon = <LoaderCircle size={15} className="spin" />; text = "Checking for updates…"; action = <button disabled>Check for updates</button>;
   } else if (update?.phase.kind === "offer") {
     tone = "accent"; icon = <Sparkles size={15} />; text = `Namao ${update.info.version} is available. You have ${update.info.current}.`;
-    action = <button className="primary" onClick={onDownload}>Download</button>;
+    action = <button className="primary" onClick={onDownload}>Update now</button>;
   } else if (update?.phase.kind === "downloading") {
     tone = "accent"; icon = <LoaderCircle size={15} className="spin" />; text = `Downloading Namao ${update.info.version}… ${Math.floor(update.phase.progress)}%`;
     action = <></>; progress = update.phase.progress;
-  } else if (update?.phase.kind === "preparing") {
-    tone = "accent"; icon = <LoaderCircle size={15} className="spin" />; text = `Getting Namao ${update.info.version} ready…`;
+  } else if (update?.phase.kind === "installing") {
+    tone = "accent"; icon = <LoaderCircle size={15} className="spin" />; text = `Installing Namao ${update.info.version}… It reopens by itself.`;
     action = <></>;
   } else if (update?.phase.kind === "ready") {
     tone = "good"; icon = <Rocket size={15} />;
-    text = `Namao ${update.info.version} is ready. Restart to finish, or it installs when you quit Namao.`;
+    text = `Namao ${update.info.version} is ready. ${update.info.installsItself ? "Restart to finish, or it installs when you quit Namao." : "Restart to install it."}`;
     action = <button className="primary" onClick={onInstall}>Restart now</button>;
   } else if (update?.phase.kind === "failed") {
-    tone = "bad"; icon = <AlertCircle size={15} />; text = `The update didn't download: ${update.phase.message}`;
+    tone = "bad"; icon = <AlertCircle size={15} />; text = `The update didn't finish: ${update.phase.message}`;
     action = <button onClick={onDownload}>Try again</button>;
   } else if (check.kind === "latest") {
     tone = "good"; icon = <CheckCircle2 size={15} />; text = `You have the latest version (Namao ${check.version}).`;
@@ -232,7 +232,7 @@ export function SettingsDialog({ initial, initialTab, theme, onTheme, onClose, o
               <Toggle checked={draft.checkUpdates} onChange={(value) => set("checkUpdates", value)}
                 label="Check for new versions" hint="Namao looks for a new release on GitHub when it opens, and twice a day after that." />
               <Toggle checked={draft.autoUpdate} onChange={(value) => set("autoUpdate", value)} disabled={!draft.checkUpdates}
-                label="Update automatically" hint="New versions download and get ready in the background. Namao then offers to restart, or installs the update the next time you quit it. When this is off, Namao asks before downloading." />
+                label="Update automatically" hint="New versions download and get ready in the background. Namao then offers to restart. When this is off, Namao asks first." />
               <Field label="If a file with the same name exists" hint="The download window lets you choose each time. This is what it suggests, and what downloads that start without a window do.">
                 <select value={draft.duplicateAction} onChange={(event) => set("duplicateAction", event.target.value as Settings["duplicateAction"])}>
                   <option value="rename">Keep both and number the new one</option>

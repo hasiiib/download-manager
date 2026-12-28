@@ -62,7 +62,7 @@ fn build_state(app: &tauri::AppHandle) -> Result<AppState, String> {
     let engine = engine::Engine::spawn(&data_dir, &settings)?;
     Ok(AppState {
         app: app.clone(), engine, data_dir,
-        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues),
+        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues), held: Mutex::default(),
         media, feeds: Mutex::new(feeds),
         last_history_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
         pending_external: Mutex::new(Vec::new()),
@@ -275,7 +275,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             // Once the window has been clicked it no longer needs to float.
             if let WindowEvent::Focused(true) = event {
-                if window.label() == "main" { let _ = window.set_always_on_top(false); }
+                if window.label() == "main" && !cfg!(target_os = "linux") { let _ = window.set_always_on_top(false); }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // Closing the "new download" window cancels that download; the window is kept for the next one.
@@ -313,7 +313,7 @@ pub fn run() {
             state::get_settings, state::save_settings, state::set_speed_limiter, state::check_engine,
             state::app_info, state::take_external_requests, state::take_prompt_requests,
             extension::extension_status, extension::prepare_extension, extension::installed_browsers, extension::prepare_firefox_addon, extension::open_firefox_addon, extension::open_extensions_page, extension::start_extension_setup,
-            update::check_for_update, update::prepare_update, update::apply_update,
+            update::check_for_update, update::download_update, update::apply_update,
             desktop::submit_links, desktop::show_main, desktop::set_drop_box,
         ])
         .build(tauri::generate_context!())

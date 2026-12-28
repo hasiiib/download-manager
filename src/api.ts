@@ -141,7 +141,7 @@ export interface QueueUpdate {
 export interface UpdateInfo {
   available: boolean; current: string; version: string; notes: string; pageUrl: string;
   assetUrl: string; assetName: string; assetSize: number; publishedAt: string;
-  /** The installer replaces this copy and reopens Namao without questions. */
+  /** The update can install when Namao quits, without asking for a password. */
   installsItself: boolean;
   /** SHA-256 of the installer as GitHub reports it. Empty when unknown. */
   sha256: string;
@@ -255,9 +255,9 @@ export const api = {
   stopQueue: (id: string) => invoke<Queue[]>("stop_queue", { id }),
 
   checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
-  /** Check the downloaded update and get it ready, so a restart installs it. */
-  prepareUpdate: (gid: string) => invoke<void>("prepare_update", { gid }),
-  /** Quit, install the prepared update and open the new version. */
+  /** Fetch the new version and get it ready. Reports `update-progress` in percent. */
+  downloadUpdate: (info: UpdateInfo) => invoke<void>("download_update", { url: info.assetUrl, name: info.assetName, version: info.version, sha256: info.sha256 }),
+  /** Install the prepared update, quit and open the new version. */
   applyUpdate: () => invoke<void>("apply_update"),
   takePrompts: () => invoke<ExternalRequest[]>("take_prompt_requests"),
   submitLinks: (links: string[]) => invoke<number>("submit_links", { links }),
