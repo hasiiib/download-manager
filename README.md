@@ -77,4 +77,4 @@ The extension comes with Namao, so there is nothing else to download. Namao offe
 - Found a problem or have an idea? [Open an issue](https://github.com/hasiiib/namao/issues).
 - Download only what you have the right to.
 
-<sub>Released under the [MIT License](LICENSE). Uses [aria2](https://github.com/aria2/aria2) (GPL-2.0-or-later) as a separate program. The video in the screenshots is Big Buck Bunny, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
+<sub>Released under the [MIT License](LICENSE). Uses [aria2](https://github.com/aria2/aria2) (GPL-2.0-or-later) as a separate program and the [Inter](https://rsms.me/inter/) typeface (SIL Open Font License). The video in the screenshots is Big Buck Bunny, © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>

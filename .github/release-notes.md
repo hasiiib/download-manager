@@ -1,4 +1,5 @@
-- Updates now install on Windows. Choose Update now and allow it when Windows asks, and Namao installs the new version and reopens
-- On Windows, please install this version once from the download page. Updates from inside the app work from then on
-- Firefox is found on Windows when it came from the Microsoft Store or is on another drive, so Add to Firefox works there too
-- When Firefox can't be found, Namao still offers the add-on file with the steps to install it
+- A new look: panes of glass over warm stone with soft gradients and brass buttons, in light and dark
+- Small files no longer download in the browser as well. Every download the extension can take now goes to Namao only
+- In Chrome, Edge, Brave and other Chromium browsers, the browser waits for Namao before it saves anything
+- In Firefox, files are taken before the browser starts saving them. Add the extension again from Settings, Browser to get this
+- The right-click menu is only as wide as it needs to be

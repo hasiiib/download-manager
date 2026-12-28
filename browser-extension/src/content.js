@@ -83,26 +83,26 @@
     * { box-sizing: border-box; }
     .wrap { position: relative; font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; animation: in .14s ease-out; }
     @keyframes in { from { opacity: 0; transform: translateY(-3px); } }
-    .pill { display: flex; height: 30px; border-radius: 9px; overflow: hidden; background: rgba(18, 22, 20, .86); box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 4px 16px rgba(0, 0, 0, .35); }
+    .pill { display: flex; height: 30px; border-radius: 11px; overflow: hidden; background: linear-gradient(165deg, rgba(58, 53, 47, .82), rgba(28, 25, 22, .86)); box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 4px 16px rgba(0, 0, 0, .35); }
     button { all: unset; box-sizing: border-box; cursor: pointer; color: #fff; }
     .pill button { display: flex; align-items: center; height: 100%; padding: 0 5px; }
     .pill button + button { padding: 0 7px; border-left: 1px solid rgba(255, 255, 255, .14); }
-    .pill button:hover, .pill button:focus-visible { background: #15915f; }
+    .pill button:hover, .pill button:focus-visible { background: #80602f; }
     .pill button:disabled { cursor: default; }
-    svg { width: 15px; height: 15px; fill: none; stroke: #4fe0a3; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    svg { width: 15px; height: 15px; fill: none; stroke: #ecd0a0; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
     button:hover svg, button:focus-visible svg { stroke: #fff; }
     .pill .logo { width: 22px; height: 22px; stroke: #fff; stroke-width: 76; }
     .logo rect { fill: #17b978; stroke: none; }
     .busy .logo { animation: pulse .8s ease-in-out infinite alternate; }
     @keyframes pulse { to { opacity: .4; } }
     .mark { width: 22px; height: 22px; padding: 2px; }
-    .menu { position: absolute; right: 0; top: 35px; width: 168px; padding: 4px; border-radius: 10px; background: #171b19; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 12px 32px rgba(0, 0, 0, .45); font-weight: 500; }
+    .menu { position: absolute; right: 0; top: 35px; width: 168px; padding: 5px; border-radius: 15px; background: linear-gradient(165deg, #3a352f, #24201d); box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 12px 32px rgba(0, 0, 0, .45); font-weight: 500; }
     .menu.up { top: auto; bottom: 35px; }
     .menu[hidden] { display: none; }
-    .menu button { display: block; width: 100%; padding: 8px 9px; border-radius: 6px; }
-    .menu button:hover, .menu button:focus-visible { background: #15915f; }
+    .menu button { display: block; width: 100%; padding: 8px 9px; border-radius: 10px; }
+    .menu button:hover, .menu button:focus-visible { background: #80602f; }
     .menu hr { border: 0; border-top: 1px solid rgba(255, 255, 255, .1); margin: 4px; }
-    .menu .quiet { color: #a5b0aa; }
+    .menu .quiet { color: #bdb6ab; }
     @media (prefers-reduced-motion: reduce) { .wrap, .busy .logo { animation: none; } }`;
   const wrap = el("div", "wrap");
   const pill = el("div", "pill");
@@ -223,7 +223,7 @@
   function toast(text) {
     const note = el("div", "", text);
     note.setAttribute("role", "status");
-    note.style.cssText = "all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:320px;padding:11px 14px;border-radius:10px;border-left:3px solid #2fca8a;background:#171b19;color:#fff;font:500 13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.4)";
+    note.style.cssText = "all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:320px;padding:11px 16px;border-radius:16px;background:#2e2a26;color:#fff;font:500 13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.4)";
     document.documentElement.append(note);
     setTimeout(() => note.remove(), 3500);
   }
