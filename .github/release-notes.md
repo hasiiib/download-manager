@@ -1,7 +1,4 @@
-- The new download window always opens in front of every other window, also on Linux with Wayland, and it is smaller
-- Copy a link to a file and the same small window opens. With Always ask before downloading turned off, no window opens and the file starts downloading right away
-- New setting, Temporary folder: choose the drive where unfinished downloads are kept, so drive C doesn't fill up. Finished files move to your download folder by themselves
-- Leftover files are deleted automatically: partial data of downloads you remove, video parts, extra .torrent files and old Namao installers
-- Firefox keeps the extension after a restart. Settings, Browser, Add to your browser installs it with one click, or use Install Add-on From File
-- Easier setup in Chrome, Edge and Brave: click Add, turn on Developer mode, and drag the extension from the small Namao window onto the page. Namao tells you as soon as it is connected
-- If a finished file can't be moved, for example because the drive is full, Namao keeps it and Resume tries again
+- Updates install directly. Choose Update now and Namao fetches the new version, installs it and reopens. Nothing is added to your downloads, and no installer is left behind
+- On Linux the update installs from inside Namao. Your computer only asks for your password
+- The button on videos is now just the Namao logo. It works the same way, and the arrow next to it still lets you choose the quality
+- The main window no longer jumps in front of your browser a few seconds after you open it

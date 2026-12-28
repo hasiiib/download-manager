@@ -10,8 +10,8 @@ import { bytes } from "../format";
 import { Current, Field, Modal, Segmented, Toggle } from "../ui";
 import type { Theme } from "./SettingsDialog";
 
-export type UpdatePhase = { kind: "offer" } | { kind: "downloading"; gid: string; progress: number } | { kind: "preparing"; gid: string }
-  | { kind: "ready"; gid: string } | { kind: "failed"; message: string };
+export type UpdatePhase = { kind: "offer" } | { kind: "downloading"; progress: number } | { kind: "installing" }
+  | { kind: "ready" } | { kind: "failed"; message: string };
 
 /** Release notes from GitHub are markdown. Show them as plain, readable lines. */
 function plainNotes(notes: string): string[] {
@@ -37,8 +37,8 @@ export function UpdateDialog({ info, phase, onNow, onLater, onSkip, onInstall, o
     <button className="ghost" onClick={onSkip}>Skip this version</button>
     <span className="spacer" />
     <button onClick={onLater}>Later</button>
-    <button className="primary" onClick={onNow}><DownloadIcon size={15} />{info.assetUrl ? "Download now" : "Open download page"}</button>
-  </> : phase.kind === "downloading" || phase.kind === "preparing" ? <>
+    <button className="primary" onClick={onNow}><DownloadIcon size={15} />{info.assetUrl ? "Update now" : "Open download page"}</button>
+  </> : phase.kind === "downloading" || phase.kind === "installing" ? <>
     <span className="spacer" />
     <button onClick={onClose}>Hide</button>
   </> : phase.kind === "ready" ? <>
@@ -64,16 +64,16 @@ export function UpdateDialog({ info, phase, onNow, onLater, onSkip, onInstall, o
       {phase.kind === "downloading" && (
         <div className="update-progress">
           <Current value={phase.progress} state="flow" />
-          <span className="num muted">{Math.floor(phase.progress)}%. Downloading with Namao. You can keep working.</span>
+          <span className="num muted">{Math.floor(phase.progress)}%. You can keep working.</span>
         </div>
       )}
-      {phase.kind === "preparing" && (
+      {phase.kind === "installing" && (
         <div className="update-progress">
           <Current value={0} state="flow" />
-          <span className="muted">Getting the new version ready…</span>
+          <span className="muted">Installing. Namao reopens by itself.{info.installsItself ? "" : " Your computer asks for your password first."}</span>
         </div>
       )}
-      {phase.kind === "ready" && <p className="form-note good"><PartyPopper size={14} />Ready to install. Restart Namao to switch to the new version. Your downloads continue afterwards. If you choose Later, it installs the next time you quit Namao.</p>}
+      {phase.kind === "ready" && <p className="form-note good"><PartyPopper size={14} />Ready to install. Restart Namao to switch to the new version. Your downloads continue afterwards. {info.installsItself ? "If you choose Later, it installs the next time you quit Namao." : "Your computer asks for your password first."}</p>}
       {phase.kind === "failed" && <p className="form-error">{phase.message}</p>}
       {notes.length > 0 && phase.kind === "offer" && (
         <div className="update-notes" aria-label="What's new">

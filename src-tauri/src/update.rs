@@ -3,8 +3,8 @@
 use crate::state::AppState;
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
-use tauri::State;
+use std::{path::{Path, PathBuf}, time::Duration};
+use tauri::{Emitter, State};
 
 /// Where releases are published.
 pub const REPOSITORY: &str = "hasiiib/download-manager";
@@ -94,49 +94,148 @@ pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, 
     })
 }
 
-/// Get the downloaded update ready to install: check it opens, and on macOS
-/// copy the new app out of the disk image. Installing then only needs a restart.
+/// Where an update waits until it is installed. It never shows up as a download.
+fn update_dir(data_dir: &Path) -> PathBuf { data_dir.join("updates") }
+
+/// Fetch the new version, check it, and get it ready so only a restart is left.
 #[tauri::command]
-pub async fn prepare_update(state: State<'_, AppState>, gid: String) -> Result<(), String> {
-    let path = state.downloads.lock().map_err(|e| e.to_string())?.get(&gid)
-        .and_then(crate::downloads::primary_path).ok_or("The update has not finished downloading")?;
-    if !path.is_file() { return Err("The downloaded update is missing. Download it again.".into()); }
+pub async fn download_update(app: tauri::AppHandle, state: State<'_, AppState>, url: String, name: String, version: String, sha256: String) -> Result<(), String> {
+    if !url.starts_with(&format!("https://github.com/{REPOSITORY}/releases/download/")) { return Err("The update has an unexpected address".into()); }
+    if parse_version(&version).is_none() { return Err("The update has an unexpected version".into()); }
+    if state.staged_update.lock().map_err(|e| e.to_string())?.as_ref().is_some_and(|(ready, path)| *ready == version && path.exists()) { return Ok(()); }
+    let dir = update_dir(&state.data_dir);
+    let file = dir.join(crate::util::sanitize_file_name(&format!("{version}-{name}")));
+    if !already_downloaded(&file, &sha256).await {
+        // Whatever is left from an earlier try is of no use any more.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|error| format!("Could not save the update: {error}"))?;
+        let client = crate::downloads::http_client(&state.settings_snapshot()?, Duration::from_secs(3 * 3600))?;
+        fetch(&client, &url, &file, &sha256, |percent| { let _ = app.emit("update-progress", percent); }).await?;
+    }
     #[cfg(target_os = "macos")]
-    let path = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dmg")) {
-        tauri::async_runtime::spawn_blocking(move || stage_from_disk_image(&path)).await.map_err(|e| e.to_string())??
-    } else { path };
-    *state.staged_update.lock().map_err(|e| e.to_string())? = Some(path);
+    let file = if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dmg")) {
+        let staged = tauri::async_runtime::spawn_blocking(move || stage_from_disk_image(&file)).await.map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&dir);
+        staged?
+    } else { file };
+    *state.staged_update.lock().map_err(|e| e.to_string())? = Some((version, file));
     Ok(())
 }
 
-/// Restart into the prepared update.
+/// The same installer from an earlier run, still whole.
+async fn already_downloaded(file: &Path, sha256: &str) -> bool {
+    if sha256.is_empty() || !file.is_file() { return false; }
+    let file = file.to_path_buf();
+    let hash = tauri::async_runtime::spawn_blocking(move || crate::downloads::hash_file(&file, "sha256")).await;
+    matches!(hash, Ok(Ok(hash)) if hash.eq_ignore_ascii_case(sha256))
+}
+
+/// Download `url` to `file`. The file only gets its name once it is complete
+/// and matches the checksum.
+async fn fetch(client: &reqwest::Client, url: &str, file: &Path, sha256: &str, progress: impl Fn(u64)) -> Result<(), String> {
+    use {sha2::Digest, tokio::io::AsyncWriteExt};
+    let failed = |error: reqwest::Error| format!("The download stopped: {error}");
+    let mut response = client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(failed)?;
+    let total = response.content_length().unwrap_or(0);
+    let part = file.with_extension("part");
+    let save = |error: std::io::Error| format!("Could not save the update: {error}");
+    let mut output = tokio::fs::File::create(&part).await.map_err(save)?;
+    let (mut hasher, mut done, mut shown) = (sha2::Sha256::new(), 0u64, 0u64);
+    loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(60), response.chunk()).await
+            .map_err(|_| "The download stopped: no data for a minute".to_string())?.map_err(failed)?;
+        let Some(chunk) = chunk else { break };
+        hasher.update(&chunk);
+        output.write_all(&chunk).await.map_err(save)?;
+        done += chunk.len() as u64;
+        let percent = (done * 100).checked_div(total).unwrap_or(0).min(100);
+        if percent != shown { shown = percent; progress(percent); }
+    }
+    output.flush().await.map_err(save)?;
+    drop(output);
+    let hash: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if done == 0 || (!sha256.is_empty() && !hash.eq_ignore_ascii_case(sha256)) {
+        let _ = std::fs::remove_file(&part);
+        return Err("The downloaded update is damaged. Try again.".into());
+    }
+    std::fs::rename(&part, file).map_err(save)
+}
+
+/// Install the prepared update and reopen Namao.
 #[tauri::command]
 pub async fn apply_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let staged = state.staged_update.lock().map_err(|e| e.to_string())?.take().ok_or("No update is ready to install")?;
-    if let Err(error) = launch_install(&state.data_dir, &staged, true) {
+    let (version, staged) = state.staged_update.lock().map_err(|e| e.to_string())?.take().ok_or("No update is ready to install")?;
+    let result = install_now(&state.data_dir, &staged).await;
+    if let Err(error) = result {
         // Keep it, so it can be tried again or installed when Namao quits.
-        *state.staged_update.lock().map_err(|e| e.to_string())? = Some(staged);
+        *state.staged_update.lock().map_err(|e| e.to_string())? = Some((version, staged));
         return Err(error);
     }
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(if cfg!(target_os = "macos") { 300 } else { 1500 })).await;
+        tokio::time::sleep(Duration::from_millis(if cfg!(target_os = "windows") { 1500 } else { 300 })).await;
         app.exit(0);
     });
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn install_now(data_dir: &Path, staged: &Path) -> Result<(), String> { launch_install(data_dir, staged, true) }
+
+/// Linux packages install while Namao is still open. The system asks for the
+/// password; then the new version takes over.
+#[cfg(target_os = "linux")]
+async fn install_now(data_dir: &Path, staged: &Path) -> Result<(), String> {
+    let has = |name: &str| crate::util::find_executable(name).is_some();
+    // Without a way to ask for the password, the system's software app does it.
+    let Some(arguments) = package_command(staged, &has) else { return launch_install(data_dir, staged, true) };
+    // The path of a replaced program can't be read any more, so get it first.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        std::process::Command::new("pkexec").args(arguments).stdin(std::process::Stdio::null()).output()
+    }).await.map_err(|e| e.to_string())?.map_err(|error| format!("Could not start the update: {error}"))?;
+    if !output.status.success() {
+        if matches!(output.status.code(), Some(126 | 127)) { return Err("Namao needs your password to install the update.".into()); }
+        let log = String::from_utf8_lossy(&output.stderr);
+        let reason = log.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("the installer stopped");
+        return Err(format!("The update could not be installed: {}", crate::util::clean_text(reason, 300)));
+    }
+    let _ = std::fs::remove_dir_all(update_dir(data_dir));
+    let installed = Path::new("/usr/bin/namao");
+    let program = if installed.is_file() { installed } else { &exe };
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$2\"", "sh", &std::process::id().to_string()]).arg(program)
+        .spawn().map_err(|error| format!("The update is installed. Open Namao again to use it. ({error})"))?;
+    Ok(())
+}
+
+/// What `pkexec` runs to install a package file, or None when it can't.
+#[cfg(target_os = "linux")]
+fn package_command(package: &Path, has: &dyn Fn(&str) -> bool) -> Option<Vec<std::ffi::OsString>> {
+    if !has("pkexec") { return None; }
+    let command: &[&str] = match package.extension()?.to_str()? {
+        "deb" if has("apt-get") => &["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=60"],
+        "deb" if has("dpkg") => &["dpkg", "-i"],
+        "rpm" if has("dnf") => &["dnf", "install", "-y"],
+        "rpm" if has("rpm") => &["rpm", "-U"],
+        _ => return None,
+    };
+    Some(command.iter().map(Into::into).chain([package.into()]).collect())
 }
 
 /// A prepared update that was not applied installs when Namao quits.
 pub fn install_on_exit(state: &AppState) {
     let staged = state.staged_update.lock().ok().and_then(|mut staged| staged.take());
     // Linux packages need the software installer and a password, which would be odd at quit.
-    if let Some(staged) = staged.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))) {
+    if let Some((_, staged)) = staged.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))) {
         if let Err(error) = launch_install(&state.data_dir, &staged, false) { eprintln!("Update not installed: {error}"); }
     }
 }
 
-/// Delete the installers of versions that are already running. Only the ones
-/// Namao fetched for an update, which are always checked against a checksum.
+/// Delete the installers of versions that are already running. Versions up to
+/// 1.1.4 kept them in the download list, where only the ones Namao fetched for
+/// an update have both this address and a checksum.
 pub fn remove_old_installers(state: &AppState) {
+    remove_installed(&update_dir(&state.data_dir), env!("CARGO_PKG_VERSION"));
     let gids: Vec<String> = state.downloads.lock().map(|entries| entries.values()
         .filter(|item| item.status == "complete" && !item.options.checksum.is_empty() && is_old_installer(&item.source, env!("CARGO_PKG_VERSION")))
         .map(|item| item.gid.clone()).collect()).unwrap_or_default();
@@ -145,6 +244,15 @@ pub fn remove_old_installers(state: &AppState) {
         if let Err(error) = crate::downloads::forget_entries(&mut entries, &gids, &state.history_path(), true) { eprintln!("Old installer not deleted: {error}"); }
     }
     state.notify_downloads_changed();
+}
+
+/// Empty the update folder, except for a version that is still to be installed.
+fn remove_installed(dir: &Path, current: &str) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let waiting = entry.file_name().to_string_lossy().split('-').next().is_some_and(|version| is_newer(version, current));
+        if !waiting { let _ = std::fs::remove_file(entry.path()); }
+    }
+    let _ = std::fs::remove_dir(dir); // Only works when it is empty.
 }
 
 fn is_old_installer(source: &str, current: &str) -> bool {
@@ -297,6 +405,58 @@ mod tests {
         assert!(std::fs::read_to_string(&log).unwrap().contains("installed"));
         assert!(swap_script(1, &target, &staged, &log, true).contains("open '"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Serve `body` once per request on a free port.
+    fn serve(body: &'static [u8], requests: usize) -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/Namao.deb", server.server_addr());
+        std::thread::spawn(move || for request in server.incoming_requests().take(requests) { let _ = request.respond(tiny_http::Response::from_data(body)); });
+        address
+    }
+
+    #[test]
+    fn an_update_is_only_kept_when_it_matches_its_checksum() {
+        let dir = std::env::temp_dir().join(format!("namao-update-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("1.2.0-Namao.deb");
+        let url = serve(b"abc", 2);
+        let right = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        tauri::async_runtime::block_on(async {
+            let client = reqwest::Client::new();
+            assert!(fetch(&client, &url, &file, &"0".repeat(64), |_| {}).await.is_err());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "a damaged update leaves nothing behind");
+            let last = std::cell::Cell::new(0);
+            fetch(&client, &url, &file, right, |percent| last.set(percent)).await.unwrap();
+            assert_eq!((std::fs::read(&file).unwrap().as_slice(), last.get()), (&b"abc"[..], 100));
+            assert!(already_downloaded(&file, right).await);
+            assert!(!already_downloaded(&file, &"0".repeat(64)).await && !already_downloaded(&file, "").await);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn installed_updates_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("namao-update-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["1.1.4-Namao.deb", "1.1.5-Namao.deb", "1.1.6-Namao.deb"] { std::fs::write(dir.join(name), "x").unwrap(); }
+        remove_installed(&dir, "1.1.5");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(left, ["1.1.6-Namao.deb"]);
+        remove_installed(&dir, "1.1.6");
+        assert!(!dir.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn packages_install_with_the_system_tools() {
+        let run = |file: &str, tools: &[&str]| package_command(Path::new(file), &|name| tools.contains(&name))
+            .map(|words| words.iter().map(|word| word.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" "));
+        assert_eq!(run("/d/a b.deb", &["pkexec", "apt-get", "dpkg"]).as_deref(), Some("apt-get install -y -o DPkg::Lock::Timeout=60 /d/a b.deb"));
+        assert_eq!(run("/d/a.deb", &["pkexec", "dpkg"]).as_deref(), Some("dpkg -i /d/a.deb"));
+        assert_eq!(run("/d/a.rpm", &["pkexec", "dnf", "rpm"]).as_deref(), Some("dnf install -y /d/a.rpm"));
+        assert_eq!(run("/d/a.deb", &["apt-get"]), None);
+        assert_eq!(run("/d/a.exe", &["pkexec", "apt-get"]), None);
     }
 
     #[test]
