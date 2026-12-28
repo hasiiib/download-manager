@@ -16,7 +16,9 @@ export function ExtensionDialog({ onClose, onToast }: { onClose: () => void; onT
   const [addon, setAddon] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [seen, setSeen] = useState<string | null>(null);
-  const list = browsers.length ? browsers : FALLBACK;
+  // Firefox takes the add-on from a file, so it works even when Namao can't find Firefox.
+  const firefoxFound = browsers.some((item) => item.kind === "firefox");
+  const list = !browsers.length ? FALLBACK : firefoxFound || !addon ? browsers : [...browsers, FALLBACK[1]];
   const browser = list.find((item) => item.id === id) ?? list[0];
   const firefox = browser.kind === "firefox";
   // Another browser that already has the extension doesn't count.
@@ -52,15 +54,15 @@ export function ExtensionDialog({ onClose, onToast }: { onClose: () => void; onT
         <p className="muted">Puts a download button on videos and sends the browser's downloads to Namao. The extension is already on this computer, so there is nothing to download.</p>
         {list.length > 1 && <Segmented label="Browser" value={browser.id} onChange={setId} options={list.map((item) => ({ value: item.id, label: item.name }))} />}
         {firefox && addon ? <ol className="steps">
-          <li>
+          {firefoxFound && <li>
             <div><strong>Open it in Firefox</strong><span>Firefox asks whether to add Namao. Allow it, then choose Add.</span></div>
             <div className="step-actions">
               <button className="primary" onClick={() => api.openFirefoxAddon().catch((err) => onToast(errorText(err), "error"))}>Add to Firefox</button>
             </div>
-          </li>
+          </li>}
           <li>
-            <div><strong>Or install it from the file</strong>
-              <span>On the <code>about:addons</code> page, click the gear, then “Install Add-on From File…” and choose this file:</span>
+            <div><strong>{firefoxFound ? "Or install it from the file" : "Install it from the file"}</strong>
+              <span>In Firefox, open the <code>about:addons</code> page, click the gear, then “Install Add-on From File…” and choose this file:</span>
               <code className="truncate" title={addon}>{addon}</code></div>
             <div className="step-actions">
               <button className="icon-button" aria-label="Copy the file path" title="Copy the file path" onClick={() => copy(addon)}><Copy size={14} /></button>

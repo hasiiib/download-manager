@@ -134,10 +134,32 @@ fn locate(entry: &Known) -> Option<PathBuf> {
     }
     if cfg!(windows) {
         return ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os)
-            .map(|dir| PathBuf::from(dir).join(entry.windows)).find(|path| path.is_file());
+            .map(|dir| PathBuf::from(dir).join(entry.windows)).find(|path| path.is_file())
+            .or_else(|| locate_elsewhere(entry));
     }
     entry.linux.iter().find_map(|name| find_executable(name))
 }
+
+/// Browsers in another folder or on another drive register where they are;
+/// ones from the Microsoft Store only leave a link to start them.
+#[cfg(windows)]
+fn locate_elsewhere(entry: &Known) -> Option<PathBuf> {
+    // Chromium has the same file name as Chrome and would be mistaken for it.
+    if entry.browser.id == "chromium" { return None; }
+    let file = Path::new(entry.windows).file_name()?;
+    let key = format!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{}", file.to_string_lossy());
+    [windows_registry::CURRENT_USER, windows_registry::LOCAL_MACHINE].iter()
+        .filter_map(|root| root.open(&key).and_then(|key| key.get_string("")).ok())
+        .map(|path| PathBuf::from(path.trim_matches('"'))).find(|path| path.is_file())
+        .or_else(|| {
+            let link = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Microsoft\\WindowsApps").join(file);
+            // The link has no content, so only its presence can be checked.
+            link.symlink_metadata().is_ok().then_some(link)
+        })
+}
+
+#[cfg(not(windows))]
+fn locate_elsewhere(_: &Known) -> Option<PathBuf> { None }
 
 #[tauri::command]
 pub fn installed_browsers() -> Vec<Browser> {

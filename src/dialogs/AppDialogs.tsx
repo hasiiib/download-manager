@@ -70,10 +70,10 @@ export function UpdateDialog({ info, phase, onNow, onLater, onSkip, onInstall, o
       {phase.kind === "installing" && (
         <div className="update-progress">
           <Current value={0} state="flow" />
-          <span className="muted">Installing. Namao reopens by itself.{info.installsItself ? "" : " Your computer asks for your password first."}</span>
+          <span className="muted">Installing. Namao reopens by itself.{info.installsItself ? "" : " Your computer asks for permission first."}</span>
         </div>
       )}
-      {phase.kind === "ready" && <p className="form-note good"><PartyPopper size={14} />Ready to install. Restart Namao to switch to the new version. Your downloads continue afterwards. {info.installsItself ? "If you choose Later, it installs the next time you quit Namao." : "Your computer asks for your password first."}</p>}
+      {phase.kind === "ready" && <p className="form-note good"><PartyPopper size={14} />Ready to install. Restart Namao to switch to the new version. Your downloads continue afterwards. {info.installsItself ? "If you choose Later, it installs the next time you quit Namao." : "Your computer asks for permission first."}</p>}
       {phase.kind === "failed" && <p className="form-error">{phase.message}</p>}
       {notes.length > 0 && phase.kind === "offer" && (
         <div className="update-notes" aria-label="What's new">

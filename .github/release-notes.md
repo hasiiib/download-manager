@@ -1,8 +1,4 @@
-- Updates install directly. Choose Update now and Namao fetches the new version, installs it and reopens. Nothing is added to your downloads, and no installer is left behind
-- On Linux the update installs from inside Namao. Your computer only asks for your password
-- The button on videos is now just the Namao logo. It works the same way, and the arrow next to it still lets you choose the quality
-- The main window no longer jumps in front of your browser a few seconds after you open it
-- The tray menu on Ubuntu no longer comes up blank
-- Pause all and Resume all now include videos
-- A download you pause stays paused while its queue is running
-- Retried downloads and magnet links keep their place in the queue
+- Updates now install on Windows. Choose Update now and allow it when Windows asks, and Namao installs the new version and reopens
+- On Windows, please install this version once from the download page. Updates from inside the app work from then on
+- Firefox is found on Windows when it came from the Microsoft Store or is on another drive, so Add to Firefox works there too
+- When Firefox can't be found, Namao still offers the add-on file with the steps to install it

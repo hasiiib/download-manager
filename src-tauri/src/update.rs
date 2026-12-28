@@ -29,7 +29,7 @@ pub struct UpdateInfo {
     pub asset_name: String,
     pub asset_size: u64,
     pub published_at: String,
-    /// The installer can replace this copy and reopen Namao without questions.
+    /// The update can install when Namao quits, without asking for permission.
     pub installs_itself: bool,
     /// SHA-256 of the installer as GitHub reports it, for checking the download.
     pub sha256: String,
@@ -94,7 +94,7 @@ pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, 
         asset_size: asset.and_then(|asset| asset.get("size")).and_then(Value::as_u64).unwrap_or(0),
         asset_name,
         published_at: text(release.get("published_at")),
-        installs_itself: cfg!(any(target_os = "macos", target_os = "windows")),
+        installs_itself: cfg!(target_os = "macos"),
         sha256: asset.and_then(|asset| asset.get("digest")).and_then(Value::as_str)
             .and_then(|digest| digest.strip_prefix("sha256:"))
             .filter(|hex| hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
@@ -180,14 +180,21 @@ pub async fn apply_update(app: tauri::AppHandle, state: State<'_, AppState>) -> 
         return Err(error);
     }
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(if cfg!(target_os = "windows") { 1500 } else { 300 })).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         app.exit(0);
     });
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 async fn install_now(data_dir: &Path, staged: &Path) -> Result<(), String> { launch_install(data_dir, staged, true) }
+
+/// Returns once the question for permission is answered, so refusing it leaves Namao open.
+#[cfg(target_os = "windows")]
+async fn install_now(data_dir: &Path, staged: &Path) -> Result<(), String> {
+    let (data_dir, staged) = (data_dir.to_path_buf(), staged.to_path_buf());
+    tauri::async_runtime::spawn_blocking(move || launch_install(&data_dir, &staged, true)).await.map_err(|e| e.to_string())?
+}
 
 /// Linux packages install while Namao is still open. The system asks for the
 /// password; then the new version takes over.
@@ -233,8 +240,8 @@ fn package_command(package: &Path, has: &dyn Fn(&str) -> bool) -> Option<Vec<std
 /// A prepared update that was not applied installs when Namao quits.
 pub fn install_on_exit(state: &AppState) {
     let staged = state.staged_update.lock().ok().and_then(|mut staged| staged.take());
-    // Linux packages need the software installer and a password, which would be odd at quit.
-    if let Some((_, staged)) = staged.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))) {
+    // Windows and Linux ask for permission first, which would be odd at quit.
+    if let Some((_, staged)) = staged.filter(|_| cfg!(target_os = "macos")) {
         if let Err(error) = launch_install(&state.data_dir, &staged, false) { eprintln!("Update not installed: {error}"); }
     }
 }
@@ -282,19 +289,10 @@ fn launch_install(data_dir: &std::path::Path, staged: &std::path::Path, relaunch
     #[cfg(target_os = "windows")]
     {
         // Passive mode shows only a progress bar; /R reopens Namao afterwards.
-        let is = |ext: &str| staged.extension().is_some_and(|value| value.eq_ignore_ascii_case(ext));
-        let mut command = if is("msi") {
-            let mut command = std::process::Command::new("msiexec");
-            command.arg("/i").arg(staged).arg("/passive");
-            command
-        } else {
-            let mut command = std::process::Command::new(staged);
-            command.arg("/P");
-            if relaunch { command.arg("/R"); }
-            command
-        };
-        command.spawn().map_err(|error| format!("Could not start the installer: {error}"))?;
-        return Ok(());
+        if staged.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("msi")) {
+            return crate::platform::run_as_administrator(Path::new("msiexec.exe"), &format!("/i \"{}\" /passive", staged.display()));
+        }
+        crate::platform::run_as_administrator(staged, if relaunch { "/P /R" } else { "/P" })
     }
     #[cfg(not(target_os = "windows"))]
     {
