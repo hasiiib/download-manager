@@ -1,9 +1,8 @@
 //! System tray / menu-bar icon with quick controls.
 
-use crate::{settings::Settings, state::{show_main_window, AppState}};
+use crate::{connection, settings::Settings, state::{show_main_window, AppState}};
 use std::{
-    net::{SocketAddr, TcpStream},
-    sync::{atomic::{AtomicU8, Ordering}, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock},
     time::Duration,
 };
 use tauri::{
@@ -42,7 +41,7 @@ pub fn create(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(icon);
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.icon(app.default_window_icon().cloned().unwrap_or(icon));
+    let builder = builder.icon(tint(&icon, GREY));
     builder
         .tooltip("Namao")
         .menu(&menu)
@@ -159,10 +158,18 @@ pub fn refresh(app: &AppHandle, settings: &Settings) {
 }
 
 const GLYPH: &[u8] = include_bytes!("../icons/tray.png");
-const UNKNOWN: u8 = 0;
-const ONLINE: u8 = 1;
-const OFFLINE: u8 = 2;
-static CONNECTION: AtomicU8 = AtomicU8::new(UNKNOWN);
+type Colour = (u8, u8, u8);
+const WHITE: Colour = (0xFF, 0xFF, 0xFF);
+const GREEN: Colour = (0x17, 0xB9, 0x78);
+const YELLOW: Colour = (0xFF, 0xB8, 0x00);
+const RED: Colour = (0xE5, 0x48, 0x4D);
+/// Shown until the first look at the connection. Readable on light and dark bars.
+#[cfg(not(target_os = "macos"))]
+const GREY: Colour = (0x8E, 0x8E, 0x93);
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static PENDING: AtomicBool = AtomicBool::new(false);
+static PAINTER: OnceLock<std::thread::Thread> = OnceLock::new();
 static TOOLTIP: Mutex<String> = Mutex::new(String::new());
 
 pub fn set_tooltip(app: &AppHandle, text: &str) {
@@ -174,79 +181,173 @@ fn show_tooltip(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let base = TOOLTIP.lock().map(|text| text.clone()).unwrap_or_default();
     let base = if base.is_empty() { "Namao".to_string() } else { base };
-    let text = if CONNECTION.load(Ordering::Relaxed) == OFFLINE { format!("{base} · no internet") } else { base };
+    let text = if connection::is_online() == Some(false) { format!("{base} · no internet") } else { base };
     let _ = tray.set_tooltip(Some(text));
 }
 
-/// Watches the internet connection and paints the tray icon green while it
-/// works and red while it is down.
-pub fn watch_connection(app: &AppHandle) {
-    let app = app.clone();
-    std::thread::spawn(move || loop {
-        let state = if online() { ONLINE } else { OFFLINE };
-        if CONNECTION.swap(state, Ordering::Relaxed) != state {
-            if let (Some(tray), Ok(icon)) = (app.tray_by_id("main"), status_icon(state == ONLINE)) {
-                // Drawn as is, not as a menu-bar template, so the colour shows.
-                let _ = tray.set_icon(Some(icon));
-            }
-            show_tooltip(&app);
-            let _ = tauri::Emitter::emit(&app, "connection", state == ONLINE);
+pub fn connection_changed(app: &AppHandle) {
+    repaint();
+    show_tooltip(app);
+}
+
+/// `pending`: something is paused or waiting its turn.
+pub fn set_activity(running: bool, pending: bool) {
+    let changed = RUNNING.swap(running, Ordering::AcqRel) != running;
+    if PENDING.swap(pending, Ordering::AcqRel) != pending || changed { repaint(); }
+}
+
+fn repaint() {
+    if let Some(painter) = PAINTER.get() { painter.unpark(); }
+}
+
+/// What the tray icon shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look {
+    /// The arrow falls into the tray, turning from white to green.
+    Downloading,
+    /// Something is paused or waiting: still, with a yellow glow.
+    Pending,
+    /// Nothing to do: still and green.
+    Idle,
+    /// No internet: still, with a red glow.
+    Offline,
+}
+
+impl Look {
+    fn now() -> Option<Self> {
+        Some(Self::of(connection::is_online()?, RUNNING.load(Ordering::Acquire), PENDING.load(Ordering::Acquire)))
+    }
+
+    fn of(online: bool, running: bool, pending: bool) -> Self {
+        match (online, running, pending) {
+            (false, ..) => Self::Offline,
+            (_, true, _) => Self::Downloading,
+            (_, _, true) => Self::Pending,
+            _ => Self::Idle,
         }
-        // Look again sooner while offline, so green comes back quickly.
-        std::thread::sleep(Duration::from_secs(if state == ONLINE { 10 } else { 4 }));
+    }
+
+    /// One round of the animation and how long each picture stays. On Linux
+    /// every picture makes the desktop redraw its bar, so there are fewer.
+    fn frames(self) -> tauri::Result<(Vec<Image<'static>>, Duration)> {
+        let glyph = Image::from_bytes(GLYPH)?;
+        let linux = cfg!(target_os = "linux");
+        let glow = |colour| {
+            let steps = if linux { 6 } else { 24 };
+            let frames = (0..steps).map(|step| {
+                let turn = step as f32 / steps as f32 * std::f32::consts::TAU;
+                glowing(&glyph, colour, (1.0 - turn.cos()) / 2.0)
+            }).collect();
+            (frames, Duration::from_millis(if linux { 500 } else { 100 }))
+        };
+        Ok(match self {
+            Self::Downloading => {
+                let frames = (0..PERIOD).step_by(if linux { 4 } else { 2 }).map(|shift| falling(&glyph, shift)).collect();
+                (frames, Duration::from_millis(if linux { 200 } else { 80 }))
+            }
+            Self::Pending => glow(YELLOW),
+            Self::Idle => (vec![tint(&glyph, GREEN)], Duration::MAX),
+            Self::Offline => glow(RED),
+        })
+    }
+}
+
+/// Paints the tray icon from now on. Sleeps while the picture stands still.
+pub fn animate(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = PAINTER.set(std::thread::current());
+        loop {
+            let Some(look) = Look::now() else { std::thread::park(); continue };
+            let Ok((frames, pace)) = look.frames() else { return };
+            let moves = frames.len() > 1;
+            let shown = moves && has_tray_host();
+            for frame in frames.into_iter().cycle() {
+                if Look::now() != Some(look) { break; }
+                let Some(tray) = app.tray_by_id("main") else { return };
+                // Drawn as is, not as a menu-bar template, so the colour shows.
+                let _ = tray.set_icon(Some(frame));
+                if shown { std::thread::park_timeout(pace); continue; }
+                // Nobody to animate for yet; look again later.
+                if moves { std::thread::park_timeout(Duration::from_secs(30)); break; }
+                while Look::now() == Some(look) { std::thread::park(); }
+            }
+        }
     });
 }
 
-/// True when one of a few well-known public servers answers. Raw addresses,
-/// so a broken DNS server alone does not count as being offline.
-fn online() -> bool {
-    const HOSTS: [&str; 4] = ["1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443", "208.67.222.222:443"];
-    HOSTS.iter().filter_map(|host| host.parse::<SocketAddr>().ok())
-        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(2500)).is_ok())
+/// Without the desktop's tray service (GNOME without its extension) the icon
+/// is hidden or an old-style one, and every new picture fills the log with
+/// warnings. It stands still there.
+#[cfg(target_os = "linux")]
+fn has_tray_host() -> bool {
+    use gtk::{gio, glib::prelude::ToVariant};
+    gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .and_then(|bus| bus.call_sync(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+            Some(&("org.kde.StatusNotifierWatcher",).to_variant()), None, gio::DBusCallFlags::NONE, 2000, gio::Cancellable::NONE))
+        .ok().and_then(|answer| answer.get::<(bool,)>()).is_some_and(|(owned,)| owned)
 }
 
-/// The tray glyph in the status colour. In the macOS menu bar it is the glyph
-/// alone; elsewhere a rounded badge like the app icon, with the glyph in white.
-fn status_icon(online: bool) -> tauri::Result<Image<'static>> {
-    let (r, g, b) = if online { (0x17, 0xB9, 0x78) } else { (0xE5, 0x48, 0x4D) };
-    let glyph = Image::from_bytes(GLYPH)?;
-    Ok(if cfg!(target_os = "macos") { tint(&glyph, (r, g, b)) } else { badge(&glyph, (r, g, b), 64) })
+#[cfg(not(target_os = "linux"))]
+fn has_tray_host() -> bool { true }
+
+/// The arrow moves inside these rows of the glyph; the tray line is below them.
+const ARROW_ROWS: u32 = 34;
+/// Rows from one arrow to the next one behind it.
+const PERIOD: u32 = 36;
+
+fn blend(from: Colour, to: Colour, part: f32) -> Colour {
+    let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * part.clamp(0.0, 1.0)).round() as u8;
+    (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
 }
 
-fn tint(glyph: &Image<'_>, (r, g, b): (u8, u8, u8)) -> Image<'static> {
-    let rgba = glyph.rgba().as_chunks::<4>().0.iter().flat_map(|pixel| [r, g, b, pixel[3]]).collect();
+/// The arrow `shift` rows further down, with the next one coming in above it.
+fn falling(glyph: &Image<'_>, shift: u32) -> Image<'static> {
+    let (width, height) = (glyph.width(), glyph.height());
+    let source = glyph.rgba().as_chunks::<4>().0;
+    let alpha = |x: u32, y: u32| source[(y * width + x) as usize][3];
+    let mut rgba = Vec::with_capacity(source.len() * 4);
+    for y in 0..height {
+        let (r, g, b) = if y < ARROW_ROWS { blend(WHITE, GREEN, y as f32 / (ARROW_ROWS - 6) as f32) } else { GREEN };
+        for x in 0..width {
+            let a = if y >= ARROW_ROWS { alpha(x, y) } else {
+                let arrow = |row: Option<u32>| row.filter(|row| *row < ARROW_ROWS).map_or(0, |row| alpha(x, row));
+                arrow(y.checked_sub(shift)).max(arrow((y + PERIOD).checked_sub(shift)))
+            };
+            rgba.extend([r, g, b, a]);
+        }
+    }
+    Image::new_owned(rgba, width, height)
+}
+
+/// The glyph in `colour` with light around it; `strength` goes from 0 to 1.
+fn glowing(glyph: &Image<'_>, colour: Colour, strength: f32) -> Image<'static> {
+    const REACH: i32 = 5;
+    let (width, height) = (glyph.width() as i32, glyph.height() as i32);
+    let source = glyph.rgba().as_chunks::<4>().0;
+    let (r, g, b) = blend(colour, WHITE, 0.1 * strength);
+    let mut rgba = Vec::with_capacity(source.len() * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let mut halo = 0.0f32;
+            for dy in -REACH..=REACH {
+                for dx in -REACH..=REACH {
+                    let (px, py) = (x + dx, y + dy);
+                    if px < 0 || py < 0 || px >= width || py >= height { continue; }
+                    let fade = 1.0 - ((dx * dx + dy * dy) as f32).sqrt() / (REACH + 1) as f32;
+                    if fade > 0.0 { halo = halo.max(fade * source[(py * width + px) as usize][3] as f32); }
+                }
+            }
+            let own = source[(y * width + x) as usize][3];
+            rgba.extend([r, g, b, own.max((halo * 0.6 * strength) as u8)]);
+        }
+    }
     Image::new_owned(rgba, glyph.width(), glyph.height())
 }
 
-fn badge(glyph: &Image<'_>, (r, g, b): (u8, u8, u8), size: u32) -> Image<'static> {
-    let (gw, gh) = (glyph.width() as f32, glyph.height() as f32);
-    let alpha_at = |x: f32, y: f32| -> f32 {
-        // Bilinear sample of the glyph's alpha, centred in the badge.
-        let (x, y) = (x - (size as f32 - gw) / 2.0 - 0.5, y - (size as f32 - gh) / 2.0 - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let pick = |px: f32, py: f32| -> f32 {
-            if px < 0.0 || py < 0.0 || px >= gw || py >= gh { return 0.0; }
-            glyph.rgba()[((py as u32 * glyph.width() + px as u32) * 4 + 3) as usize] as f32 / 255.0
-        };
-        let (fx, fy) = (x - x0, y - y0);
-        pick(x0, y0) * (1.0 - fx) * (1.0 - fy) + pick(x0 + 1.0, y0) * fx * (1.0 - fy)
-            + pick(x0, y0 + 1.0) * (1.0 - fx) * fy + pick(x0 + 1.0, y0 + 1.0) * fx * fy
-    };
-    let (inset, radius) = (1.0, size as f32 * 0.22);
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            // Coverage of the rounded square, softened over one pixel at the edge.
-            let (lo, hi) = (inset + radius, size as f32 - inset - radius);
-            let (dx, dy) = ((lo - px).max(px - hi).max(0.0), (lo - py).max(py - hi).max(0.0));
-            let fill = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
-            let white = alpha_at(px, py);
-            let mix = |channel: u8| (channel as f32 * (1.0 - white) + 255.0 * white).round() as u8;
-            rgba.extend_from_slice(&[mix(r), mix(g), mix(b), (fill * 255.0).round() as u8]);
-        }
-    }
-    Image::new_owned(rgba, size, size)
+fn tint(glyph: &Image<'_>, (r, g, b): Colour) -> Image<'static> {
+    let rgba = glyph.rgba().as_chunks::<4>().0.iter().flat_map(|pixel| [r, g, b, pixel[3]]).collect();
+    Image::new_owned(rgba, glyph.width(), glyph.height())
 }
 
 #[cfg(test)]
@@ -263,20 +364,37 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_icon_takes_the_connection_colour() {
-        let green = status_icon(true).unwrap();
-        let red = status_icon(false).unwrap();
-        let tinted = |image: &Image<'_>, colour: [u8; 3]| image.rgba().as_chunks::<4>().0.iter()
-            .filter(|pixel| pixel[3] > 200).all(|pixel| pixel[..3] == colour || pixel[..3] == [255, 255, 255]
-                || cfg!(not(target_os = "macos")));
-        assert!(tinted(&green, [0x17, 0xB9, 0x78]));
-        assert!(tinted(&red, [0xE5, 0x48, 0x4D]));
+    fn the_tray_icon_follows_the_downloads() {
+        assert_eq!(Look::of(true, true, true), Look::Downloading);
+        assert_eq!(Look::of(true, false, true), Look::Pending);
+        assert_eq!(Look::of(true, false, false), Look::Idle);
+        assert_eq!(Look::of(false, true, true), Look::Offline);
+        assert_eq!(Look::Idle.frames().unwrap().0.len(), 1, "nothing moves while idle");
+    }
+
+    #[test]
+    fn the_arrow_falls_from_white_to_green() {
         let glyph = Image::from_bytes(GLYPH).unwrap();
-        let badge = badge(&glyph, (0xE5, 0x48, 0x4D), 64);
-        assert_eq!((badge.width(), badge.height()), (64, 64));
-        let at = |x: u32, y: u32| &badge.rgba()[((y * 64 + x) * 4) as usize..][..4];
-        assert_eq!(at(0, 0)[3], 0, "the corner is rounded off");
-        assert_eq!(at(6, 32), &[0xE5, 0x48, 0x4D, 255], "the edge is the status colour");
-        assert!(badge.rgba().as_chunks::<4>().0.contains(&[255, 255, 255, 255]), "the glyph is white");
+        let pixels = |image: &Image<'_>| image.rgba().as_chunks::<4>().0.to_vec();
+        let width = glyph.width() as usize;
+        let still = pixels(&falling(&glyph, 0));
+        assert!(still.iter().zip(pixels(&glyph)).all(|(pixel, shape)| pixel[3] == shape[3]), "starts as the plain glyph");
+        assert_eq!(still[0][..3], [0xFF; 3]);
+        assert_eq!(still[width * 30][..3], [0x17, 0xB9, 0x78]);
+        let moved = pixels(&falling(&glyph, 8));
+        assert_eq!(moved[width * 12..width * 30].iter().map(|pixel| pixel[3]).collect::<Vec<_>>(),
+            still[width * 4..width * 22].iter().map(|pixel| pixel[3]).collect::<Vec<_>>());
+        // The tray line stays where it is.
+        assert_eq!(moved[width * 34..], still[width * 34..]);
+    }
+
+    #[test]
+    fn a_glow_adds_light_but_no_background() {
+        let glyph = Image::from_bytes(GLYPH).unwrap();
+        let alpha = |image: Image<'_>| image.rgba().as_chunks::<4>().0.iter().map(|pixel| pixel[3] as u32).collect::<Vec<_>>();
+        let (shape, dark, bright) = (alpha(tint(&glyph, RED)), alpha(glowing(&glyph, RED, 0.0)), alpha(glowing(&glyph, RED, 1.0)));
+        assert_eq!(shape, dark);
+        assert!(bright.iter().sum::<u32>() > dark.iter().sum::<u32>());
+        assert_eq!(bright[0], 0, "the corner is clear");
     }
 }

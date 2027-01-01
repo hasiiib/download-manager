@@ -46,6 +46,10 @@ export interface Download {
   options: DownloadOptions;
   /** Private folder that holds the download until it finishes. Empty when it is written straight to outputDir. */
   tempDir: string;
+  /** Paused because the internet went away. */
+  offline: boolean;
+  /** There is internet, but it is mobile data. */
+  wantsWifi: boolean;
 }
 
 export interface Probe {
@@ -104,6 +108,10 @@ export interface MediaJob {
   totalBytes: number;
   addedAt: number;
   completedAt: number;
+  /** Paused because the internet went away. */
+  offline: boolean;
+  /** There is internet, but it is mobile data. */
+  wantsWifi: boolean;
 }
 
 export interface MediaTools { ytDlp: string | null; ffmpeg: string | null; managed: boolean; ffmpegHint: string; ffmpegInstallable: boolean }

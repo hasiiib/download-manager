@@ -1,0 +1,26 @@
+{
+  "tag_name": "v9.9.9",
+  "html_url": "https://github.com/hasiiib/namao/releases/tag/v9.9.9",
+  "published_at": "2027-01-01T17:37:32Z",
+  "body": "- Checking for updates works again when GitHub answers \"403 Forbidden\". Namao now reads the newest version from the release itself, which has no hourly limit\n",
+  "assets": [
+    {
+      "name": "Namao-macOS.dmg",
+      "size": 16,
+      "browser_download_url": "https://github.com/hasiiib/namao/releases/download/v9.9.9/Namao-macOS.dmg",
+      "digest": "sha256:61ecb51c2db8e04c8c26d71ecd7097c1e8b802db3c1512ff0861a041d9b40ce2"
+    },
+    {
+      "name": "Namao-Windows-setup.exe",
+      "size": 24,
+      "browser_download_url": "https://github.com/hasiiib/namao/releases/download/v9.9.9/Namao-Windows-setup.exe",
+      "digest": "sha256:e78faf51588ae4ff19f16c029cd5fe880d8f8d4090be61a7884bfb3edc0779ce"
+    },
+    {
+      "name": "Namao-Linux.deb",
+      "size": 16,
+      "browser_download_url": "https://github.com/hasiiib/namao/releases/download/v9.9.9/Namao-Linux.deb",
+      "digest": "sha256:9a35b98ac32c64e1bee413220647fbfb398a422f8ab490f70b53a2466e115af1"
+    }
+  ]
+}
