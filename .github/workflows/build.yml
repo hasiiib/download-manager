@@ -21,15 +21,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: "22" }
       - name: Sign the add-on
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: mkdir -p browser-extension/signed && npm run sign-extension
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: firefox-addon
           if-no-files-found: ignore
@@ -63,15 +63,15 @@ jobs:
             sleep 15
           done
           exit 1
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: "22" }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       # Absent when the add-on wasn't signed; the build then goes on without it.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { pattern: firefox-addon, path: browser-extension/signed, merge-multiple: true }
       - run: npm ci --no-audit --no-fund
       - run: npm run build
@@ -83,7 +83,7 @@ jobs:
       - name: Name the installer
         run: mkdir -p installer && cp src-tauri/target/release/bundle/deb/*.deb installer/Namao-Linux.deb
       - name: Upload installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: namao-Linux
           if-no-files-found: error
@@ -111,20 +111,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: "22" }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.rust-targets }}" }
       - uses: swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - name: Cache download engine
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .engine-cache
           key: engine-${{ runner.os }}-${{ hashFiles('scripts/prepare-engine.mjs') }}
       # Absent when the add-on wasn't signed; the build then goes on without it.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { pattern: firefox-addon, path: browser-extension/signed, merge-multiple: true }
       - run: npm ci --no-audit --no-fund
       - name: Prepare the download engine
@@ -135,7 +135,7 @@ jobs:
         shell: bash
         run: mkdir -p installer && cp ${{ matrix.bundle }} "installer/${{ matrix.installer }}"
       - name: Upload installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: namao-${{ runner.os }}
           if-no-files-found: error
@@ -161,8 +161,8 @@ jobs:
             sleep 15
           done
           exit 1
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { pattern: namao-*, path: installers, merge-multiple: true }
       - name: Publish release
         env:
