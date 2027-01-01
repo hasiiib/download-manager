@@ -17,6 +17,8 @@ pub const MEDIA_FILE: &str = "media_jobs.json";
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
 const CANCEL: u8 = 2;
+/// Paused until the internet is back.
+const HOLD: u8 = 3;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -46,6 +48,14 @@ pub struct MediaJob {
     pub completed_at: u64,
     /// Private folder for the parts yt-dlp downloads and joins. Empty in jobs from older versions.
     pub temp_dir: String,
+    /// Paused because the internet went away; carries on when it is back.
+    pub offline: bool,
+    /// There is internet, but it is mobile data: waits for Wi-Fi.
+    pub wants_wifi: bool,
+}
+
+impl MediaJob {
+    pub fn waits_for_internet(&self) -> bool { self.offline && self.status == "paused" }
 }
 
 pub struct MediaState {
@@ -81,6 +91,10 @@ impl MediaState {
     /// How many videos are downloading right now and their combined speed.
     pub fn activity(&self) -> (usize, u64) {
         self.jobs.lock().map(|jobs| running_totals(jobs.values())).unwrap_or_default()
+    }
+
+    pub fn any_paused(&self) -> bool {
+        self.jobs.lock().is_ok_and(|jobs| jobs.values().any(|job| job.status == "paused"))
     }
 
     /// Stop every running helper (application exit).
@@ -696,9 +710,10 @@ fn run_yt_dlp(media: &Arc<MediaState>, settings: crate::settings::Settings, job:
         .spawn().map_err(|error| format!("yt-dlp could not start: {error}"))?;
 
     media.controls.lock().map_err(|e| e.to_string())?.insert(job.id.clone(), Arc::clone(&control));
-    media.update(&job.id, |entry| { entry.status = "downloading".into(); entry.error = None; });
+    media.update(&job.id, |entry| { entry.status = "downloading".into(); entry.error = None; entry.offline = false; });
     let media: Arc<MediaState> = Arc::clone(media);
     let id = job.id.clone();
+    let source = job.source.clone();
     let stderr = child.stderr.take().map(|output| std::thread::spawn(move || {
         let mut recent: VecDeque<String> = VecDeque::new();
         for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -772,6 +787,8 @@ fn run_yt_dlp(media: &Arc<MediaState>, settings: crate::settings::Settings, job:
             // If it was paused or stopped meanwhile, the new run sees that and ends at once.
             if run_yt_dlp(&media, settings, job, control, tries_left - 1).is_ok() { return; }
         }
+        let failed = stop == RUN && !matches!(&result, Ok(status) if status.success());
+        let stop = if failed && crate::connection::caused_by_outage(&source, &diagnostics.join(" ")) { HOLD } else { stop };
         let mut finished = None;
         media.update(&id, |entry| {
             entry.speed_bps = 0;
@@ -779,6 +796,7 @@ fn run_yt_dlp(media: &Arc<MediaState>, settings: crate::settings::Settings, job:
             match (stop, result) {
                 (CANCEL, _) => { entry.status = "cancelled".into(); }
                 (PAUSE, _) => { entry.status = "paused".into(); }
+                (HOLD, _) => { entry.status = "paused".into(); entry.offline = true; }
                 (_, Ok(status)) if status.success() => {
                     entry.status = "complete".into();
                     entry.progress = Some(100.0);
@@ -836,8 +854,48 @@ pub async fn control_media(state: State<'_, AppState>, id: String, action: Strin
     }
 }
 
+/// Pause the running videos until the internet is back. One that has
+/// everything and is only being put together is left to finish.
+pub fn pause_for_outage(state: &AppState) {
+    let running: Vec<String> = state.media.jobs.lock().map(|jobs| jobs.values()
+        .filter(|job| job.status == "downloading" && (job.playlist || job.progress.unwrap_or(0.0) < 99.5)).map(|job| job.id.clone()).collect()).unwrap_or_default();
+    if let Ok(controls) = state.media.controls.lock() {
+        for control in running.iter().filter_map(|id| controls.get(id)) {
+            // A pause or stop by the user comes first.
+            let _ = control.compare_exchange(RUN, HOLD, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+}
+
+/// Note whether the waiting videos wait for Wi-Fi or for any internet.
+pub fn set_waiting_reason(state: &AppState, wifi: bool) {
+    let Ok(mut jobs) = state.media.jobs.lock() else { return };
+    for job in jobs.values_mut().filter(|job| job.waits_for_internet() && job.wants_wifi != wifi) {
+        job.wants_wifi = wifi;
+        state.media.dirty.store(true, Ordering::Release);
+    }
+}
+
+pub fn resume_after_outage(state: &AppState) {
+    let jobs: Vec<MediaJob> = state.media.jobs.lock()
+        .map(|jobs| jobs.values().filter(|job| job.waits_for_internet()).cloned().collect()).unwrap_or_default();
+    for job in jobs {
+        // Still stopping; its turn comes on the next round.
+        if state.media.controls.lock().is_ok_and(|controls| controls.contains_key(&job.id)) { continue; }
+        let id = job.id.clone();
+        if let Err(error) = spawn_worker(state, job) {
+            eprintln!("Could not continue a video: {error}");
+            state.media.update(&id, |entry| { entry.offline = false; entry.status = "error".into(); entry.error = Some(error); });
+        }
+    }
+}
+
 /// Pause or resume every video. Returns how many there were.
 pub fn control_all(state: &AppState, action: &str) -> usize {
+    // From here on it is the user's choice.
+    if let Ok(mut jobs) = state.media.jobs.lock() {
+        for job in jobs.values_mut().filter(|job| job.offline) { job.offline = false; state.media.dirty.store(true, Ordering::Release); }
+    }
     let wanted = if action == "pause" { "downloading" } else { "paused" };
     let jobs: Vec<MediaJob> = state.media.jobs.lock()
         .map(|jobs| jobs.values().filter(|job| job.status == wanted).cloned().collect()).unwrap_or_default();

@@ -1,6 +1,6 @@
 [package]
 name = "namao"
-version = "1.1.7"
+version = "1.1.8"
 description = "Namao — a fast, cross-platform download manager"
 authors = ["Namao contributors"]
 edition = "2021"
@@ -47,6 +47,7 @@ gdkx11 = "0.19"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Networking_Connectivity"] }
 windows-registry = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 

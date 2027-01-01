@@ -173,5 +173,6 @@ jobs:
             echo "::error::Release v$version already exists. Run 'npm run bump -- <new version>' and push before releasing again."
             exit 1
           fi
+          scripts/release-info.sh "$version" "$GITHUB_REPOSITORY" installers > latest.json
           gh release create "v$version" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Namao $version" --notes-file .github/release-notes.md --latest \
-            installers/Namao-macOS.dmg installers/Namao-Windows-setup.exe installers/Namao-Linux.deb
+            installers/Namao-macOS.dmg installers/Namao-Windows-setup.exe installers/Namao-Linux.deb latest.json

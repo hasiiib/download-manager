@@ -1,5 +1,5 @@
 import type { Download, MediaJob } from "./api";
-import { STATUS_LABEL, duration, eta, hostOf, isFailed, isUnfinished, percent, mediaPercent, statusText } from "./format";
+import { STATUS_LABEL, duration, eta, hostOf, isFailed, isUnfinished, percent, mediaPercent, pausedText, statusText } from "./format";
 
 export interface Row {
   id: string;
@@ -73,7 +73,7 @@ export function mediaRow(job: MediaJob): Row {
     speed: running ? job.speedBps : 0,
     etaText: running && job.speedBps > 0 ? duration(job.etaSecs) : "",
     status: job.status,
-    statusText: running ? mediaStatus(job) : STATUS_LABEL[job.status] ?? job.status,
+    statusText: running ? mediaStatus(job) : job.status === "paused" ? pausedText(job) : STATUS_LABEL[job.status] ?? job.status,
     addedAt: job.addedAt,
     completedAt: job.completedAt,
     category: audio ? "Music" : "Videos",

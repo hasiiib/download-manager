@@ -35,6 +35,8 @@ pub struct AppState {
     pub queues: Mutex<Vec<Queue>>,
     /// Downloads the user paused; queues leave them alone until they are resumed.
     pub held: Mutex<BTreeSet<String>>,
+    /// Downloads that just failed and may still be retried or paused.
+    pub failing: Mutex<BTreeSet<String>>,
     pub media: Arc<MediaState>,
     pub feeds: Mutex<BTreeMap<String, FeedSubscription>>,
     pub last_history_save: Mutex<Instant>,

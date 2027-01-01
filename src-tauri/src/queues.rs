@@ -170,6 +170,19 @@ pub fn release<'a>(state: &AppState, gids: impl IntoIterator<Item = &'a String>)
     if let Ok(mut held) = state.held.lock() { for gid in gids { held.remove(gid); } }
 }
 
+/// Whether the download is in a queue that is running now.
+pub fn is_running(state: &AppState, gid: &str) -> bool {
+    state.queues.lock().is_ok_and(|queues| queues.iter().any(|queue| queue.state == "running" && queue.gids.iter().any(|member| member == gid)))
+}
+
+/// Downloads in running queues that are not the user's own pauses.
+pub fn not_started(state: &AppState) -> Vec<String> {
+    let members: Vec<String> = state.queues.lock().map(|queues| queues.iter().filter(|queue| queue.state == "running")
+        .flat_map(|queue| queue.gids.iter().cloned()).collect()).unwrap_or_default();
+    let held = state.held.lock().map(|held| held.clone()).unwrap_or_default();
+    members.into_iter().filter(|gid| !held.contains(gid)).collect()
+}
+
 fn take_over(queues: &mut [Queue], old: &str, new: &[String]) -> bool {
     let mut changed = false;
     for queue in queues.iter_mut() {
@@ -191,11 +204,23 @@ pub fn replace_member(state: &AppState, old: &str, new: &[String]) {
 }
 
 fn statuses(state: &AppState) -> BTreeMap<String, String> {
-    state.downloads.lock().map(|entries| entries.iter().map(|(gid, item)| (gid.clone(), item.status.clone())).collect()).unwrap_or_default()
+    let Ok(entries) = state.downloads.lock() else { return BTreeMap::new() };
+    let failing = state.failing.lock().map(|failing| failing.clone()).unwrap_or_default();
+    entries.iter().map(|(gid, item)| {
+        let status = if item.waits_for_internet() { HELD }
+            // It may still be retried or paused, so it has not failed yet.
+            else if item.status == "error" && failing.contains(gid) { "recovering" }
+            else { item.status.as_str() };
+        (gid.clone(), status.to_string())
+    }).collect()
 }
 
 async fn pause_members(state: &AppState, gids: &[String]) {
     let statuses = statuses(state);
+    // Stopped with their queue: they no longer start when the internet is back.
+    if let Ok(mut entries) = state.downloads.lock() {
+        for gid in gids { if let Some(entry) = entries.get_mut(gid) { entry.offline = false; } }
+    }
     for gid in gids {
         let running = matches!(statuses.get(gid).map(String::as_str), Some("active" | "waiting"));
         if running && state.engine.rpc("forcePause", vec![json!(gid)]).await.is_ok() {
@@ -329,7 +354,7 @@ pub fn move_in_queue(state: State<'_, AppState>, id: String, gid: String, direct
 
 #[tauri::command]
 pub fn start_queue(state: State<'_, AppState>, id: String) -> Result<Vec<Queue>, String> {
-    update(&state, |queues| {
+    let started = update(&state, |queues| {
         let queue = find(queues, &id)?;
         if queue.gids.is_empty() { return Err("This queue is empty. Add downloads to it first.".into()); }
         release(&state, &queue.gids);
@@ -337,7 +362,12 @@ pub fn start_queue(state: State<'_, AppState>, id: String) -> Result<Vec<Queue>,
         queue.power_at_unix = 0;
         queue.message = "Running.".into();
         Ok(queues.clone())
-    })
+    })?;
+    // Started by the user, so mobile data is fine.
+    if let (Some(queue), Ok(mut entries)) = (started.iter().find(|queue| queue.id == id), state.downloads.lock()) {
+        for gid in &queue.gids { if let Some(entry) = entries.get_mut(gid) { entry.offline = false; } }
+    }
+    Ok(started)
 }
 
 #[tauri::command]
@@ -407,7 +437,8 @@ pub async fn tick(state: &AppState, startup: bool) {
         match queue.state.as_str() {
             "armed" if startup => pause_members(state, &queue.gids).await,
             "idle" if startup => pause_members(state, &queue.gids).await,
-            "armed" if queue.schedule_enabled && now >= queue.start_at_unix => {
+            // On mobile data it starts once there is Wi-Fi.
+            "armed" if queue.schedule_enabled && now >= queue.start_at_unix && !crate::connection::is_metered() => {
                 let _ = update(state, |queues| {
                     let queue = find(queues, &queue.id)?;
                     queue.state = "running".into();
@@ -424,6 +455,8 @@ pub async fn tick(state: &AppState, startup: bool) {
                 }
                 match plan(&queue, &statuses) {
                     Step::Wait => {}
+                    // Nothing can start now; they would only fail.
+                    Step::Start(_) if crate::connection::is_out() => {}
                     Step::Start(gids) => {
                         for gid in gids {
                             if state.engine.rpc("unpause", vec![json!(gid)]).await.is_ok() {
@@ -454,6 +487,7 @@ pub async fn tick(state: &AppState, startup: bool) {
             }
             "power_pending" if now >= queue.power_at_unix => {
                 // Never cut off other running downloads.
+                if crate::connection::waiting(state) > 0 { continue; }
                 if !matches!(engine_idle(state).await, Ok(true)) { continue; }
                 let action = queue.after_complete.clone();
                 let _ = update(state, |queues| { settle(find(queues, &queue.id)?, now, &format!("Finished and ran \"{action}\". ")); Ok(()) });

@@ -147,6 +147,7 @@ pub fn remove_feed_subscription(state: State<'_, AppState>, id: String) -> Resul
 
 /// Queue new enclosures of feeds with auto-download enabled (every ~15 min).
 pub async fn poll(state: &AppState) {
+    if crate::connection::is_metered() { return; }
     let due: Vec<FeedSubscription> = match state.feeds.lock() {
         Ok(feeds) => feeds.values().filter(|item| item.auto_download && unix_now().saturating_sub(item.last_checked_unix) >= 900).cloned().collect(),
         Err(_) => return,

@@ -1,5 +1,5 @@
-- A new look: panes of glass over warm stone with soft gradients and brass buttons, in light and dark
-- Small files no longer download in the browser as well. Every download the extension can take now goes to Namao only
-- In Chrome, Edge, Brave and other Chromium browsers, the browser waits for Namao before it saves anything
-- In Firefox, files are taken before the browser starts saving them. Add the extension again from Settings, Browser to get this
-- The right-click menu is only as wide as it needs to be
+- Checking for updates works again when GitHub answers "403 Forbidden". Namao now reads the newest version from the release itself, which has no hourly limit
+- On Windows and Linux the tray icon is now just the download arrow in green or red, without a background, like on macOS
+- The tray icon now shows what Namao is doing. The arrow falls from white to green while something downloads, glows yellow when downloads are paused or waiting, glows red without internet, and is plain green the rest of the time
+- When the internet goes away, running downloads are paused instead of failing, and they carry on by themselves when it is back. Downloads you paused yourself stay paused
+- On mobile data, such as a SIM card or a phone's hotspot, nothing starts or continues by itself. Those downloads wait for Wi-Fi, and you can still resume or add any by hand

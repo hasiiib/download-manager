@@ -73,7 +73,14 @@ export const STATUS_LABEL: Record<string, string> = {
   cancelled: "Stopped",
 };
 
+/** Why a download is paused when Namao paused it by itself. */
+export function pausedText(item: { offline: boolean; wantsWifi: boolean }): string {
+  if (!item.offline) return STATUS_LABEL.paused;
+  return item.wantsWifi ? "Waiting for Wi-Fi" : "No internet";
+}
+
 export function statusText(item: Download): string {
+  if (item.status === "paused") return pausedText(item);
   if (item.status === "active" && item.totalLength === 0 && item.isTorrent) return "Getting metadata";
   if (item.status === "active" && item.completedLength >= item.totalLength && item.totalLength > 0 && item.isTorrent) return "Seeding";
   return STATUS_LABEL[item.status] ?? item.status;

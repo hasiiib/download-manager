@@ -1,5 +1,6 @@
 //! Namao — a fast, cross-platform download manager.
 
+mod connection;
 mod downloads;
 mod desktop;
 mod engine;
@@ -8,6 +9,7 @@ mod feeds;
 mod grabber;
 mod integration;
 mod media;
+mod metered;
 mod platform;
 mod queues;
 mod settings;
@@ -62,7 +64,7 @@ fn build_state(app: &tauri::AppHandle) -> Result<AppState, String> {
     let engine = engine::Engine::spawn(&data_dir, &settings)?;
     Ok(AppState {
         app: app.clone(), engine, data_dir,
-        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues), held: Mutex::default(),
+        settings: Mutex::new(settings), downloads: Mutex::new(history), moving: Mutex::default(), moved: Mutex::default(), queues: Mutex::new(queues), held: Mutex::default(), failing: Mutex::default(),
         media, feeds: Mutex::new(feeds),
         last_history_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
         pending_external: Mutex::new(Vec::new()),
@@ -108,6 +110,7 @@ async fn monitor(app: tauri::AppHandle) {
     let mut queues_ready = false;
     let mut last_progress: Option<u64> = None;
     let mut next_restart = Instant::now();
+    let mut keeper = connection::Keeper::default();
     while let Some(state) = app.try_state::<AppState>() {
         let settings = state.settings_snapshot().unwrap_or_else(|_| settings::Settings::defaults(Path::new(".")));
         let (mut download_speed, mut upload_speed, mut active) = (0, 0, 0);
@@ -131,10 +134,10 @@ async fn monitor(app: tauri::AppHandle) {
                     }
                 }
                 for item in &outcome.failed {
-                    if downloads::retry_with_fewer_connections(&state, item, settings.connections).await {
-                        state.notify_downloads_changed();
-                        continue;
-                    }
+                    let kept = downloads::pause_failed(&state, item).await
+                        || downloads::retry_with_fewer_connections(&state, item, settings.connections).await;
+                    if let Ok(mut failing) = state.failing.lock() { failing.remove(&item.gid); }
+                    if kept { state.notify_downloads_changed(); continue; }
                     let _ = app.emit("download-failed", item);
                     if settings.notifications { notify(&app, "Download failed", &format!("{} — {}", item.name, item.error.clone().unwrap_or_default())); }
                 }
@@ -150,10 +153,20 @@ async fn monitor(app: tauri::AppHandle) {
                 }
             }
         }
+        if let Some((count, reason)) = keeper.tick(&state).await {
+            let what = if count == 1 { "1 download is paused and continues".to_string() } else { format!("{count} downloads are paused and continue") };
+            let (title, text) = match reason {
+                connection::Reason::NoInternet => ("No internet", format!("{what} when the connection is back.")),
+                connection::Reason::MobileData => ("Using mobile data", format!("{what} on Wi-Fi. Resume by hand to use mobile data.")),
+            };
+            if settings.notifications { notify(&app, title, &text); }
+        }
         // Videos come through yt-dlp, not aria2, so their speed is added here.
         let (videos, video_speed) = state.media.activity();
         active += videos;
         download_speed += video_speed;
+        let (running, waiting) = downloads::activity(&state);
+        tray::set_activity(running || videos > 0, waiting || state.media.any_paused());
         let progress = overall_progress(&state);
         if progress != last_progress {
             show_progress(&app, progress);
@@ -249,9 +262,10 @@ pub fn run() {
                     let settings = state.settings_snapshot()?;
                     app.manage(state);
                     match tray::create(&handle, &settings) {
-                        Ok(()) => tray::watch_connection(&handle),
+                        Ok(()) => tray::animate(&handle),
                         Err(error) => eprintln!("Tray icon unavailable: {error}"),
                     }
+                    connection::watch(&handle);
                     extension::refresh_installed(&handle);
                     integration::start(handle.clone());
                     spawn_background_tasks(&handle);

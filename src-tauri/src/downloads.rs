@@ -1,7 +1,7 @@
 //! Download records, aria2 submission, live synchronisation and per-download commands.
 
 use crate::{
-    platform,
+    connection, platform,
     settings::{aria2_server_connections, Settings},
     staging,
     state::AppState,
@@ -87,6 +87,27 @@ pub struct Download {
     /// Torrent metadata files saved next to the download, deleted with it done.
     #[serde(default)]
     pub leftovers: Vec<String>,
+    /// Paused because the internet went away; carries on when it is back.
+    #[serde(default)]
+    pub offline: bool,
+    /// There is internet, but it is mobile data: waits for Wi-Fi.
+    #[serde(default)]
+    pub wants_wifi: bool,
+}
+
+impl Download {
+    pub fn waits_for_internet(&self) -> bool { self.offline && self.status == "paused" }
+
+    /// A torrent that has everything and only uploads.
+    fn is_seeding(&self) -> bool { self.total_length > 0 && self.completed_length >= self.total_length }
+}
+
+/// Whether files are downloading, and whether any are paused or waiting their turn.
+pub fn activity(state: &AppState) -> (bool, bool) {
+    state.downloads.lock().map(|entries| (
+        entries.values().any(|item| item.status == "active" && !item.is_seeding()),
+        entries.values().any(|item| matches!(item.status.as_str(), "waiting" | "paused")),
+    )).unwrap_or_default()
 }
 
 pub const LIVE_STATES: [&str; 4] = ["active", "waiting", "paused", "recovering"];
@@ -574,6 +595,8 @@ pub fn apply_status(item: &mut Download, status: &Value) {
     } else {
         item.error = None;
     }
+    // Not by speed: the engine shows the last one for a while after a pause.
+    if !is_live(&item.status) { item.offline = false; }
     if item.status != "active" { item.download_speed = 0; item.upload_speed = 0; item.connections = 0; }
 }
 
@@ -730,7 +753,11 @@ pub async fn sync(state: &AppState) -> Result<SyncOutcome, String> {
                 else { remove_leftovers(&next); outcome.finished.push(next.clone()); }
             }
         }
-        if next.status == "error" && old.status != "error" { outcome.failed.push(next.clone()); }
+        if next.status == "error" && old.status != "error" {
+            // Before the lock on the list is released, so queues never see it as failed too early.
+            if let Ok(mut failing) = state.failing.lock() { failing.insert(gid.clone()); }
+            outcome.failed.push(next.clone());
+        }
         if next != old {
             urgent |= requires_immediate_save(&old, &next);
             changed = true;
@@ -870,6 +897,7 @@ async fn control_one(state: &AppState, gid: &str, action: &str) -> Result<(), St
     let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
     if let Some(entry) = entries.get_mut(gid) {
         entry.status = match action { "pause" => "paused", "resume" => "waiting", _ => "removed" }.into();
+        entry.offline = false;
         entry.download_speed = 0;
         entry.upload_speed = 0;
         entry.connections = 0;
@@ -911,6 +939,8 @@ pub async fn control_all(state: &AppState, action: &str) -> Result<usize, String
         let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
         let mut changed = 0;
         for entry in entries.values_mut() {
+            // From here on it is the user's choice.
+            entry.offline = false;
             let eligible = if action == "pause" { matches!(entry.status.as_str(), "active" | "waiting") } else { entry.status == "paused" };
             if eligible {
                 entry.status = if action == "pause" { "paused" } else { "waiting" }.into();
@@ -924,6 +954,84 @@ pub async fn control_all(state: &AppState, action: &str) -> Result<usize, String
     let _ = state.engine.rpc("saveSession", vec![]).await;
     state.notify_downloads_changed();
     Ok(changed + videos)
+}
+
+/// Pause what is running until the internet is back. Links to this computer or
+/// the local network keep going.
+pub async fn pause_for_outage(state: &AppState) -> Result<(), String> {
+    let running: Vec<String> = state.downloads.lock().map_err(|e| e.to_string())?.values()
+        .filter(|item| matches!(item.status.as_str(), "active" | "waiting") && !connection::is_local(&item.source))
+        .map(|item| item.gid.clone()).collect();
+    // The next ones in a running queue wait as well.
+    let next = crate::queues::not_started(state);
+    if running.is_empty() && next.is_empty() { return Ok(()); }
+    let results: Vec<(String, Result<Value, String>)> = stream::iter(running.into_iter().map(|gid| async move {
+        let result = state.engine.rpc("forcePause", vec![json!(gid)]).await;
+        (gid, result)
+    })).buffer_unordered(8).collect().await;
+    {
+        let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
+        for (gid, result) in results {
+            // One that just ended cannot be paused; the next sync sees how it ended.
+            let (Ok(_), Some(entry)) = (result, entries.get_mut(&gid)) else { continue };
+            entry.status = "paused".into();
+            entry.offline = true;
+            entry.download_speed = 0;
+            entry.upload_speed = 0;
+            entry.connections = 0;
+        }
+        for gid in next {
+            if let Some(entry) = entries.get_mut(&gid).filter(|entry| entry.status == "paused" && !connection::is_local(&entry.source)) { entry.offline = true; }
+        }
+        let _ = util::save_json(&state.history_path(), &*entries);
+    }
+    let _ = state.engine.rpc("saveSession", vec![]).await;
+    state.notify_downloads_changed();
+    Ok(())
+}
+
+/// Note whether the waiting downloads wait for Wi-Fi or for any internet.
+pub fn set_waiting_reason(state: &AppState, wifi: bool) {
+    let changed = state.downloads.lock().is_ok_and(|mut entries| {
+        let mut changed = false;
+        for entry in entries.values_mut().filter(|entry| entry.waits_for_internet() && entry.wants_wifi != wifi) { entry.wants_wifi = wifi; changed = true; }
+        changed
+    });
+    if changed { state.notify_downloads_changed(); }
+}
+
+/// Turn a download that failed for lack of internet into a paused one. Its
+/// progress is kept. Returns false when it has to stay failed.
+pub async fn pause_failed(state: &AppState, item: &Download) -> bool {
+    if item.move_failed { return false; }
+    let (source, error) = (item.source.clone(), item.error.clone().unwrap_or_default());
+    let offline = tauri::async_runtime::spawn_blocking(move || connection::caused_by_outage(&source, &error)).await.unwrap_or(false);
+    if !offline { return false; }
+    // The engine cannot pause a failed download, so it is added again, paused.
+    match restart(state, &item.gid, false, true).await {
+        Ok(_) => true,
+        Err(error) => { eprintln!("Could not keep {} for later: {error}", item.name); false }
+    }
+}
+
+pub async fn resume_after_outage(state: &AppState) {
+    let gids: Vec<String> = state.downloads.lock().map(|entries| entries.values()
+        .filter(|item| item.waits_for_internet()).map(|item| item.gid.clone()).collect()).unwrap_or_default();
+    if gids.is_empty() { return; }
+    for gid in gids {
+        // A running queue starts its own downloads, a few at a time.
+        let queued = crate::queues::is_running(state, &gid);
+        if !queued && state.engine.rpc("unpause", vec![json!(gid)]).await.is_err() { continue; }
+        if let Ok(mut entries) = state.downloads.lock() {
+            if let Some(entry) = entries.get_mut(&gid) {
+                entry.offline = false;
+                if !queued { entry.status = "waiting".into(); }
+            }
+        }
+    }
+    if let Ok(entries) = state.downloads.lock() { let _ = util::save_json(&state.history_path(), &*entries); }
+    let _ = state.engine.rpc("saveSession", vec![]).await;
+    state.notify_downloads_changed();
 }
 
 /// The server refused or dropped connections, which servers that limit how
@@ -957,6 +1065,11 @@ pub async fn retry_with_fewer_connections(state: &AppState, item: &Download, def
 }
 
 async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Download, String> {
+    restart(state, gid, allow_complete, false).await
+}
+
+/// With `offline` it is added paused, to carry on once the internet is back.
+async fn restart(state: &AppState, gid: &str, allow_complete: bool, offline: bool) -> Result<Download, String> {
     let original = state.downloads.lock().map_err(|e| e.to_string())?.get(gid).cloned().ok_or("Unknown download")?;
     let allowed = matches!(original.status.as_str(), "error" | "removed" | "interrupted") || (allow_complete && original.status == "complete");
     if !allowed { return Err("Only stopped, failed or finished downloads can be restarted".into()); }
@@ -979,7 +1092,7 @@ async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Down
         Err(error) => return Err(format!("Cannot check the original transfer: {error}")),
     }
     let mut options = original.options.clone();
-    options.start_paused = false;
+    options.start_paused = offline;
     // It takes over the place of the old one below, in whichever queue that is now.
     options.queue.clear();
     if options.directory.is_empty() && !original.output_dir.is_empty() { options.directory = original.output_dir.clone(); }
@@ -991,6 +1104,13 @@ async fn retry(state: &AppState, gid: &str, allow_complete: bool) -> Result<Down
     let mut entries = state.downloads.lock().map_err(|e| e.to_string())?;
     entries.remove(gid);
     if let Some(entry) = entries.get_mut(&replacement.gid) {
+        if offline {
+            entry.offline = true;
+            entry.options.start_paused = false;
+            // Shown until the engine has looked at the partial file.
+            entry.completed_length = original.completed_length;
+            entry.total_length = original.total_length;
+        }
         for path in original.leftovers { if !entry.leftovers.contains(&path) { entry.leftovers.push(path); } }
     }
     let _ = util::save_json(&state.history_path(), &*entries);
@@ -1408,6 +1528,17 @@ mod tests {
 
     fn item(gid: &str, status: &str) -> Download {
         Download { gid: gid.into(), source: "https://example.org/file".into(), name: gid.into(), status: status.into(), total_length: 10, ..Default::default() }
+    }
+
+    #[test]
+    fn a_download_remembers_that_it_waits_for_the_internet() {
+        let mut entry = Download { offline: true, ..item("a", "paused") };
+        // The engine shows the last speed for a while.
+        apply_status(&mut entry, &json!({"status": "active", "downloadSpeed": "900"}));
+        apply_status(&mut entry, &json!({"status": "paused", "downloadSpeed": "900"}));
+        assert!(entry.waits_for_internet());
+        apply_status(&mut entry, &json!({"status": "complete"}));
+        assert!(!entry.offline);
     }
 
     #[test]

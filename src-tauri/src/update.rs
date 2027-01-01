@@ -65,29 +65,39 @@ pub fn pick_asset<'a>(names: &[&'a str], os: &str, arch: &str, has_dpkg: bool) -
     }
 }
 
-#[tauri::command]
-pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let settings = state.settings_snapshot()?;
-    let client = crate::downloads::http_client(&settings, Duration::from_secs(20))?;
-    let response = client.get(format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"))
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", format!("Namao/{current}"))
-        .send().await.map_err(|error| format!("Could not reach GitHub: {error}"))?;
-    if response.status().as_u16() == 404 { return Ok(UpdateInfo { current, ..Default::default() }); }
-    if !response.status().is_success() { return Err(format!("GitHub answered {}", response.status())); }
-    let release: Value = response.json().await.map_err(|error| format!("Unexpected answer from GitHub: {error}"))?;
+/// The newest release, or None when there is none yet.
+///
+/// Each release carries `latest.json`, which is read like any other download.
+/// GitHub's API allows only 60 questions an hour from one address, and people
+/// behind the same provider share that, so it is only asked when the file is missing.
+async fn latest_release(client: &reqwest::Client, file: &str, api: &str) -> Result<Option<Value>, String> {
+    let get = |url: &str| client.get(url).header("User-Agent", concat!("Namao/", env!("CARGO_PKG_VERSION"))).send();
+    if let Ok(response) = get(file).await.and_then(reqwest::Response::error_for_status) {
+        if let Ok(release) = response.json::<Value>().await {
+            if release.get("tag_name").and_then(Value::as_str).and_then(parse_version).is_some() { return Ok(Some(release)); }
+        }
+    }
+    let response = get(api).await.map_err(|error| format!("Could not reach GitHub: {error}"))?;
+    match response.status().as_u16() {
+        404 => Ok(None),
+        403 | 429 => Err("GitHub is limiting requests from your network right now. Try again in an hour.".into()),
+        _ if !response.status().is_success() => Err(format!("GitHub answered {}", response.status())),
+        _ => response.json().await.map(Some).map_err(|error| format!("Unexpected answer from GitHub: {error}")),
+    }
+}
+
+/// What a release means for this copy of Namao.
+fn update_info(release: &Value, current: &str, os: &str, arch: &str, has_dpkg: bool) -> UpdateInfo {
     let tag = release.get("tag_name").and_then(Value::as_str).unwrap_or_default();
     let assets: Vec<&Value> = release.get("assets").and_then(Value::as_array).into_iter().flatten().collect();
     let names: Vec<&str> = assets.iter().filter_map(|asset| asset.get("name").and_then(Value::as_str)).collect();
-    let has_dpkg = crate::util::find_executable("dpkg").is_some();
-    let asset_name = pick_asset(&names, std::env::consts::OS, std::env::consts::ARCH, has_dpkg).unwrap_or_default().to_string();
+    let asset_name = pick_asset(&names, os, arch, has_dpkg).unwrap_or_default().to_string();
     let asset = assets.iter().find(|asset| asset.get("name").and_then(Value::as_str) == Some(asset_name.as_str()));
     let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or_default().to_string();
-    Ok(UpdateInfo {
-        available: is_newer(tag, &current),
+    UpdateInfo {
+        available: is_newer(tag, current),
         version: tag.trim_start_matches(['v', 'V']).to_string(),
-        current,
+        current: current.to_string(),
         notes: crate::util::clean_text(&text(release.get("body")), 4000),
         page_url: text(release.get("html_url")),
         asset_url: text(asset.and_then(|asset| asset.get("browser_download_url"))),
@@ -99,7 +109,19 @@ pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, 
             .and_then(|digest| digest.strip_prefix("sha256:"))
             .filter(|hex| hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()))
             .unwrap_or_default().to_ascii_lowercase(),
-    })
+    }
+}
+
+#[tauri::command]
+pub async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let client = crate::downloads::http_client(&state.settings_snapshot()?, Duration::from_secs(20))?;
+    let release = latest_release(&client,
+        &format!("https://github.com/{REPOSITORY}/releases/latest/download/latest.json"),
+        &format!("https://api.github.com/repos/{REPOSITORY}/releases/latest")).await?;
+    let Some(release) = release else { return Ok(UpdateInfo { current: current.into(), ..Default::default() }) };
+    let has_dpkg = crate::util::find_executable("dpkg").is_some();
+    Ok(update_info(&release, current, std::env::consts::OS, std::env::consts::ARCH, has_dpkg))
 }
 
 /// Where an update waits until it is installed. It never shows up as a download.
@@ -419,6 +441,44 @@ mod tests {
         let address = format!("http://{}/Namao.deb", server.server_addr());
         std::thread::spawn(move || for request in server.incoming_requests().take(requests) { let _ = request.respond(tiny_http::Response::from_data(body)); });
         address
+    }
+
+    /// A server that gives every request the same answer.
+    fn answer(status: u16, body: &str) -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let (address, body) = (format!("http://{}/", server.server_addr()), body.to_string());
+        std::thread::spawn(move || for request in server.incoming_requests() {
+            let _ = request.respond(tiny_http::Response::from_string(body.clone()).with_status_code(status));
+        });
+        address
+    }
+
+    #[test]
+    fn the_update_check_works_when_the_api_limit_is_used_up() {
+        let (file, api) = (r#"{"tag_name":"v2.0.0"}"#, r#"{"tag_name":"v1.9.0"}"#);
+        let client = reqwest::Client::new();
+        let check = |file: String, api: String| {
+            let found = tauri::async_runtime::block_on(latest_release(&client, &file, &api));
+            found.map(|release| release.map(|release| release["tag_name"].as_str().unwrap().to_string()))
+        };
+        let version = |tag: &str| Ok(Some(tag.to_string()));
+        assert_eq!(check(answer(200, file), answer(403, "{}")), version("v2.0.0"), "the API isn't needed");
+        assert_eq!(check(answer(404, ""), answer(200, api)), version("v1.9.0"), "older releases have no file");
+        assert_eq!(check(answer(200, "<html>"), answer(200, api)), version("v1.9.0"), "a login page of a network");
+        assert_eq!(check(answer(404, ""), answer(404, "{}")), Ok(None));
+        assert!(check(answer(404, ""), answer(403, "{}")).unwrap_err().contains("Try again in an hour"));
+    }
+
+    #[test]
+    fn a_release_offers_the_installer_for_this_system() {
+        let release: Value = serde_json::from_str(include_str!("../tests/latest.json")).unwrap();
+        for (os, name) in [("linux", "Namao-Linux.deb"), ("windows", "Namao-Windows-setup.exe"), ("macos", "Namao-macOS.dmg")] {
+            let info = update_info(&release, "1.1.7", os, "x86_64", true);
+            assert!(info.available && !info.notes.is_empty() && info.asset_size > 0 && info.page_url.ends_with("/tag/v9.9.9"));
+            assert_eq!((info.version.as_str(), info.asset_name.as_str(), info.sha256.len()), ("9.9.9", name, 64));
+            assert_eq!(release_file(&info.asset_url), Some(format!("v9.9.9/{name}").as_str()));
+        }
+        assert!(!update_info(&release, "9.9.9", "linux", "x86_64", true).available);
     }
 
     #[test]
